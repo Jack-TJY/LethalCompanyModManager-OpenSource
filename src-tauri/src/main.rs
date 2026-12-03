@@ -1,0 +1,92 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::{process::ExitCode, sync::Arc};
+
+use tauri::{DragDropEvent, Emitter, Manager, WebviewWindowBuilder, WindowEvent};
+
+mod catalog;
+mod portable;
+mod prototype;
+mod steam;
+mod window;
+
+fn main() -> ExitCode {
+    if !portable::check_webview() {
+        return ExitCode::FAILURE;
+    }
+    let data = match portable::data_directory() {
+        Ok(data) => data,
+        Err(_) => {
+            portable::startup_error(
+                "无法写入 EXE 旁边的 data 文件夹。请解压完整 ZIP，或将管理器移到有写入权限的文件夹后重试。",
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(move |app| {
+            let webview = data.join("webview");
+            app.manage(Arc::new(lcmm_catalog::Catalog::new(
+                data.join("cache/catalog"),
+            )));
+            app.manage(portable::SettingsFile::new(&data));
+            app.manage(prototype::Prototype::new(data));
+            let config = &app.config().app.windows[0];
+            let window = WebviewWindowBuilder::from_config(app, config)?
+                .data_directory(webview)
+                .build()?;
+            let target = window.clone();
+            window.on_window_event(move |event| {
+                if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event
+                    && let Some(id) = target
+                        .state::<prototype::Prototype>()
+                        .note_share_drop(paths)
+                {
+                    let _ = target.emit("share-file-dropped", id);
+                }
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            steam::game_detect,
+            window::window_appearance,
+            window::window_system_menu,
+            window::window_start_drag,
+            prototype::game_launch,
+            prototype::profile_create,
+            prototype::profile_list,
+            prototype::profile_log,
+            prototype::profile_copy,
+            prototype::profile_delete,
+            prototype::profile_migration_pending,
+            prototype::profile_migrate,
+            prototype::profile_mods,
+            prototype::profile_local_import_preview,
+            prototype::profile_local_import_apply,
+            prototype::profile_share_export_preview,
+            prototype::profile_share_export_save,
+            prototype::profile_share_import_preview,
+            prototype::profile_share_import_apply,
+            prototype::profile_mod_updates,
+            prototype::profile_change_preview,
+            prototype::profile_change_apply,
+            prototype::install_preview,
+            prototype::install_apply,
+            prototype::task_cancel,
+            catalog::catalog_categories,
+            catalog::catalog_search,
+            catalog::catalog_detail,
+            catalog::catalog_resolve_link,
+            catalog::catalog_versions,
+            catalog::catalog_cover
+        ])
+        .run(tauri::generate_context!());
+    if result.is_err() {
+        portable::startup_error(
+            "无法打开管理器窗口。请关闭其他从此目录运行的管理器，检查 data 文件夹的写入权限和 WebView2 Runtime 后重试。",
+        );
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}

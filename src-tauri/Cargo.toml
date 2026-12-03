@@ -1,0 +1,24 @@
+[package]
+name = "lethal-company-mod-manager"
+version = "0.2.1"
+edition = "2024"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+lcmm-catalog = { path = "../modules/catalog" }
+lcmm-common = { path = "../core/common" }
+lcmm-install = { path = "../modules/install" }
+lcmm-share = { path = "../modules/share" }
+lcmm-steam = { path = "../core/steam" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2.13", features = [] }
+tauri-plugin-dialog = { version = "2.8", default-features = false }
+tempfile = "3"
+uuid = { version = "1", features = ["serde", "v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

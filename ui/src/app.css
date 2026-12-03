@@ -1,0 +1,383 @@
+:root {
+  color-scheme: light dark;
+  font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  font-size: 14px;
+  font-synthesis: none;
+  --text: light-dark(#1a1a1b, #f1f1f1);
+  --muted: light-dark(#5e5f62, #b6b7ba);
+  --canvas: light-dark(#ededed, #181819);
+  --surface: light-dark(#fff, #222223);
+  --border: light-dark(#d8d8d9, #3b3b3d);
+  --hover: light-dark(#ebebec, #303032);
+  --primary: light-dark(#222223, #ededed);
+  --on-primary: light-dark(#fff, #161617);
+  --error: light-dark(#a22c24, #ffafa8);
+  --success: light-dark(#247249, #8fd5a8);
+  --chrome: light-dark(#f9f9f9a6, #202020b3);
+  --rail: light-dark(#ffffff64, #0f0f108f);
+  --glint: light-dark(#ffffffd9, #fafafa1a);
+  --lower-glint: light-dark(#ffffff84, #c7c7c71a);
+  --shade: light-dark(#b2b2b34f, #0009);
+  --selection: light-dark(#ffffffb8, #f4f4f41a);
+  --focus: light-dark(#414149, #d7d7e2);
+  --radius: 16px;
+  --shadow: light-dark(0 8px 24px #16161a0a, 0 8px 24px #0003);
+  color: var(--text);
+  background: transparent;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-glass="off"] {
+  --chrome: var(--canvas);
+  --rail: var(--canvas);
+  --selection: var(--surface);
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+h1,
+h2,
+h3 {
+  line-height: 1.35;
+  margin: 0;
+}
+h1 {
+  font-size: clamp(1.5rem, 2.65vw, 2.12rem);
+  font-weight: 700;
+}
+h2 {
+  font-size: 1.02rem;
+}
+h3 {
+  font-size: 1rem;
+}
+p,
+li {
+  line-height: 1.55;
+}
+.muted {
+  color: var(--muted);
+}
+.error {
+  color: var(--error);
+}
+
+button,
+input,
+select {
+  font: inherit;
+  min-width: 0;
+  min-height: 35px;
+  padding: 6px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+}
+button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  font-weight: 550;
+}
+button svg {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 auto;
+}
+button:enabled:hover {
+  background: var(--hover);
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+button.primary {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
+}
+button.primary:enabled:hover {
+  filter: brightness(light-dark(1.18, 0.9));
+}
+button:disabled,
+select:disabled,
+input:disabled {
+  opacity: 0.62;
+  cursor: default;
+}
+.icon-button {
+  width: 36px;
+  padding: 0;
+}
+
+.desktop-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background:
+    radial-gradient(ellipse 80% 100% at 0% -24%, var(--glint), transparent 70%),
+    radial-gradient(
+      ellipse 68% 92% at 105% 108%,
+      var(--shade),
+      transparent 79%
+    ),
+    radial-gradient(
+      ellipse 76% 92% at 4% 111%,
+      var(--lower-glint),
+      transparent 62%
+    ),
+    var(--canvas);
+}
+:root[data-backdrop="system"] .desktop-shell {
+  background:
+    radial-gradient(ellipse 73% 100% at 0% -26%, var(--glint), transparent 67%),
+    radial-gradient(
+      ellipse 74% 90% at 104% 108%,
+      var(--shade),
+      transparent 79%
+    ),
+    light-dark(#f1f1f1c9, #191919d9);
+}
+:root[data-glass="off"] .desktop-shell {
+  background: var(--canvas);
+}
+:root[data-glass="off"] :is(.app-chrome, .sidebar, .taskbar) {
+  backdrop-filter: none;
+}
+
+.workspace {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 17px 12px 13px;
+  border-right: 1px solid var(--border);
+  background: var(--rail);
+  box-shadow: inset -1px 0 var(--glint);
+  backdrop-filter: blur(20px);
+}
+.sidebar nav {
+  display: grid;
+  gap: 5px;
+}
+.sidebar button {
+  width: 100%;
+  min-height: 42px;
+  justify-content: flex-start;
+  gap: 10px;
+  padding-inline: 11px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+.sidebar button[aria-current="page"] {
+  background: var(--selection);
+  border-color: var(--border);
+  color: var(--text);
+  box-shadow:
+    inset 0 1px var(--glint),
+    var(--shadow);
+  font-weight: 700;
+}
+.sidebar button svg {
+  width: 19px;
+  height: 19px;
+}
+.workspace-content {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  outline: none;
+}
+.page-scroll {
+  grid-area: 1 / 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+}
+.page {
+  width: min(100%, 1100px);
+  margin-inline: auto;
+  padding: clamp(16px, 3vw, 32px) clamp(12px, 3vw, 32px) 28px;
+}
+.page-heading {
+  margin-bottom: 18px;
+}
+.heading-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.taskbar {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 8px 13px;
+  min-height: 46px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--chrome);
+  backdrop-filter: blur(18px);
+}
+.taskbar-text,
+.taskbar p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  align-items: baseline;
+  flex: 1 1 180px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.taskbar progress {
+  width: min(160px, 100%);
+  accent-color: var(--primary);
+}
+
+.app-dialog {
+  box-sizing: border-box;
+  width: min(520px, calc(100vw - 28px));
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 12px 56px #0004;
+}
+.app-dialog::backdrop {
+  background: #0006;
+  backdrop-filter: blur(4px);
+}
+.dialog-header,
+.dialog-actions,
+.inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.dialog-header {
+  justify-content: space-between;
+  padding-bottom: 12px;
+}
+.dialog-header h2 {
+  font-size: 1.2rem;
+}
+.dialog-actions {
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+.dialog-field {
+  display: grid;
+  gap: 6px;
+  margin-top: 13px;
+}
+.inline-actions input {
+  flex: 1 1 130px;
+}
+.game-details {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 14px;
+  margin: 0;
+}
+.game-details dt {
+  color: var(--muted);
+}
+.game-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.migration-section {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 650px) {
+  .workspace {
+    grid-template-columns: 58px minmax(0, 1fr);
+  }
+  .sidebar {
+    padding-inline: 7px;
+  }
+  .sidebar button {
+    justify-content: center;
+    padding-inline: 0;
+  }
+  .sidebar button span {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .desktop-shell {
+    background: var(--canvas);
+  }
+  :is(.app-chrome, .sidebar, .taskbar) {
+    background: var(--canvas);
+    backdrop-filter: none;
+  }
+}
+
+@media (forced-colors: active) {
+  :root {
+    --text: CanvasText;
+    --muted: CanvasText;
+    --canvas: Canvas;
+    --surface: Canvas;
+    --hover: ButtonFace;
+    --border: CanvasText;
+    --primary: Highlight;
+    --on-primary: HighlightText;
+    --focus: Highlight;
+    --error: CanvasText;
+    --success: CanvasText;
+    --shadow: none;
+    --glint: transparent;
+  }
+  .desktop-shell,
+  :is(.app-chrome, .sidebar, .taskbar) {
+    background: Canvas;
+    backdrop-filter: none;
+  }
+  .sidebar button[aria-current="page"] {
+    border-color: Highlight;
+  }
+  .app-dialog::backdrop {
+    backdrop-filter: none;
+  }
+}

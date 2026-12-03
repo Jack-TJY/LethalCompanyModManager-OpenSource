@@ -1,0 +1,460 @@
+<script setup lang="ts">
+import { getVersion } from "@tauri-apps/api/app";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import {
+  computed,
+  defineAsyncComponent,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  ref,
+  shallowRef,
+  watch,
+} from "vue";
+import AppChrome from "./AppChrome.vue";
+import AppDialog from "./AppDialog.vue";
+import InstallDialog from "./InstallDialog.vue";
+import LocalImportDialog from "./LocalImportDialog.vue";
+import ProfilePanel from "./ProfilePanel.vue";
+import ShareDialog from "./ShareDialog.vue";
+import UiIcon from "./UiIcon.vue";
+import type { PackageRef } from "./api/catalog";
+import {
+  applyInstall,
+  applyShare,
+  countLegacyProfiles,
+  importLocalMods,
+  launchModded,
+  migrateLegacyProfiles,
+  scanLocalMods,
+  stages,
+  type InstallPlan,
+} from "./api/prototype";
+import {
+  chooseGameDirectory,
+  detectSteamGame,
+  launchVanilla,
+  steamErrorMessage,
+  type SteamGame,
+} from "./api/steam";
+import { useWorkspace } from "./workspace";
+import "./app.css";
+
+const workspace = useWorkspace();
+const {
+  selected,
+  profile,
+  profiles,
+  ready,
+  busy,
+  job,
+  notice,
+  report,
+  reportError,
+  run,
+  cancel,
+} = workspace;
+const CatalogPanel = defineAsyncComponent(() => import("./CatalogPanel.vue"));
+const active = ref<"manage" | "catalog">("manage");
+const visitedCatalog = ref(false);
+const content = ref<HTMLElement | null>(null);
+const settings = ref(false);
+const legacyCount = ref<number | null>(null);
+const legacyError = ref("");
+const version = ref("");
+const game = ref<SteamGame | null>(null);
+const operation = ref<"detect" | "directory" | "vanilla" | null>("detect");
+const gameError = ref("");
+const localImportOpen = ref(false);
+const shareOpen = ref(false);
+const shareDrop = ref<string>();
+let shareDropUnlisten: UnlistenFn | undefined;
+let disposed = false;
+const localScan = shallowRef<Awaited<ReturnType<typeof scanLocalMods>>>();
+const localScanError = ref("");
+let localScanSequence = 0;
+const install = shallowRef<{
+  packageRef: PackageRef;
+  preferred?: string;
+} | null>(null);
+
+const gameReady = computed(
+  () => !!game.value && game.value.vanillaStatus !== "unsupportedLoader",
+);
+const launchBusy = computed(() => operation.value !== null);
+watch(
+  () => game.value?.directory,
+  (directory) => void scanManualInstallation(directory),
+);
+
+async function scanManualInstallation(directory = game.value?.directory) {
+  const request = ++localScanSequence;
+  localScan.value = undefined;
+  localScanError.value = "";
+  if (!directory) return;
+  try {
+    const result = await scanLocalMods(directory);
+    if (request === localScanSequence) localScan.value = result;
+  } catch (error) {
+    if (request === localScanSequence)
+      localScanError.value = steamErrorMessage(error);
+  }
+}
+
+function openLocalImport() {
+  localImportOpen.value = true;
+}
+
+function openShareDialog() {
+  shareDrop.value = undefined;
+  shareOpen.value = true;
+}
+
+function importSharedProfile(revision: string, name: string) {
+  if (busy.value || launchBusy.value) return;
+  const destination = crypto.randomUUID();
+  shareOpen.value = false;
+  void run(
+    "shareImport",
+    "导入配置清单",
+    () => applyShare(revision, destination, name),
+    {
+      destination,
+      retry: openShareDialog,
+    },
+  );
+}
+
+function applyLocalImport(items: string[], name: string) {
+  const plan = localScan.value;
+  if (!plan || busy.value || launchBusy.value) return;
+  const destination = crypto.randomUUID();
+  localImportOpen.value = false;
+  void run(
+    "localImport",
+    "导入手装模组",
+    () => importLocalMods(plan.revision, items, destination, name),
+    {
+      destination,
+      retry: () => {
+        localImportOpen.value = true;
+        void scanManualInstallation();
+      },
+    },
+  );
+}
+const gameStatus = computed(() => {
+  if (job.value?.progress?.stage === "running") return "游戏正在运行";
+  if (operation.value === "detect") return "正在检测 Steam";
+  if (game.value?.vanillaStatus === "unsupportedLoader") return "需检查加载器";
+  return gameReady.value ? "Steam 已就绪" : "未找到游戏";
+});
+
+async function navigate(panel: "manage" | "catalog") {
+  if (panel === active.value) return;
+  if (panel === "catalog") visitedCatalog.value = true;
+  active.value = panel;
+  await nextTick();
+  content.value?.focus({ preventScroll: true });
+}
+
+async function detect(directory: string | null = null) {
+  operation.value = "detect";
+  gameError.value = "";
+  try {
+    game.value = await detectSteamGame(directory);
+  } catch (error) {
+    if (directory === null) game.value = null;
+    gameError.value = steamErrorMessage(error);
+  } finally {
+    operation.value = null;
+  }
+}
+
+async function browseDirectory() {
+  if (operation.value || job.value) return;
+  operation.value = "directory";
+  try {
+    const directory = await chooseGameDirectory(game.value?.directory);
+    if (directory) await detect(directory);
+  } catch {
+    gameError.value = "无法打开目录选择窗口，请重试。";
+  } finally {
+    operation.value = null;
+  }
+}
+
+async function openSettings() {
+  settings.value = true;
+  legacyCount.value = null;
+  legacyError.value = "";
+  try {
+    legacyCount.value = await countLegacyProfiles();
+  } catch (error) {
+    legacyError.value = steamErrorMessage(error);
+  }
+}
+
+function migrateProfiles() {
+  if (!legacyCount.value || busy.value || launchBusy.value) return;
+  settings.value = false;
+  void run("migrate", "迁移旧配置", migrateLegacyProfiles, {
+    retry: () => void openSettings(),
+  });
+}
+
+async function vanilla() {
+  const directory = game.value?.directory;
+  if (!directory || !gameReady.value || launchBusy.value || job.value) return;
+  operation.value = "vanilla";
+  notice.value = null;
+  try {
+    await launchVanilla(directory);
+    report("已向 Steam 发送原版启动请求。");
+  } catch (error) {
+    reportError(error, () => void vanilla());
+  } finally {
+    operation.value = null;
+  }
+}
+
+function modded() {
+  const directory = game.value?.directory;
+  const id = selected.value;
+  if (
+    !directory ||
+    !gameReady.value ||
+    !profile.value?.installed ||
+    launchBusy.value
+  )
+    return;
+  void run("launch", "启动模组版", () => launchModded(directory, id));
+}
+
+function openInstall(packageRef: PackageRef, preferred?: string) {
+  if (ready.value && !busy.value && !launchBusy.value)
+    install.value = { packageRef, preferred };
+}
+
+function confirmInstall(plan: InstallPlan) {
+  const current = install.value;
+  if (!current || plan.installed || busy.value) return;
+  const target = profiles.value.find(({ id }) => id === plan.profileId);
+  if (!target) return;
+  install.value = null;
+  void run(
+    "install",
+    "安装 " + current.packageRef.name + " 到「" + target.name + "」",
+    () => applyInstall(plan),
+    { retry: () => openInstall(current.packageRef, plan.profileId) },
+  );
+}
+
+onMounted(() => {
+  void detect();
+  void listen<string>("share-file-dropped", ({ payload }) => {
+    shareDrop.value = payload;
+    shareOpen.value = true;
+  })
+    .then((unlisten) => {
+      if (disposed) unlisten();
+      else shareDropUnlisten = unlisten;
+    })
+    .catch(reportError);
+  void getVersion()
+    .then((value) => {
+      version.value = value;
+    })
+    .catch(() => {});
+});
+onUnmounted(() => {
+  disposed = true;
+  shareDropUnlisten?.();
+});
+</script>
+
+<template>
+  <div class="desktop-shell">
+    <AppChrome />
+    <div class="workspace">
+      <aside class="sidebar">
+        <nav aria-label="管理器页面">
+          <button
+            type="button"
+            title="模组管理"
+            aria-label="模组管理"
+            :aria-current="active === 'manage' ? 'page' : undefined"
+            @click="navigate('manage')"
+          >
+            <UiIcon name="grid" /><span>模组管理</span>
+          </button>
+          <button
+            type="button"
+            title="浏览模组"
+            aria-label="浏览模组"
+            :aria-current="active === 'catalog' ? 'page' : undefined"
+            @click="navigate('catalog')"
+          >
+            <UiIcon name="browse" /><span>浏览模组</span>
+          </button>
+        </nav>
+        <button
+          type="button"
+          title="游戏设置"
+          aria-label="游戏设置"
+          @click="openSettings"
+        >
+          <UiIcon name="settings" /><span>游戏设置</span>
+        </button>
+      </aside>
+      <main ref="content" class="workspace-content" tabindex="-1">
+        <div v-show="active === 'manage'" class="page-scroll">
+          <ProfilePanel
+            :workspace="workspace"
+            :status="gameStatus"
+            :game-ready="gameReady"
+            :launch-busy="launchBusy"
+            :can-scan-local="!!game"
+            :local-mods-found="
+              !!localScan?.items.some(
+                (item) => !item.path.startsWith('BepInEx/config/'),
+              )
+            "
+            @local-import="openLocalImport"
+            @share="openShareDialog"
+            @vanilla="vanilla"
+            @modded="modded"
+            @browse="navigate('catalog')"
+          />
+        </div>
+        <div
+          v-if="visitedCatalog"
+          v-show="active === 'catalog'"
+          class="page-scroll"
+        >
+          <CatalogPanel
+            :can-install="ready && !busy && !launchBusy"
+            @install="openInstall"
+          />
+        </div>
+      </main>
+    </div>
+
+    <footer v-if="job || notice" class="taskbar" aria-label="操作状态">
+      <template v-if="job">
+        <div class="taskbar-text">
+          <strong>{{ job.title }}</strong>
+          <span class="muted" role="status">{{
+            job.progress ? stages[job.progress.stage] : "正在准备…"
+          }}</span>
+        </div>
+        <progress
+          v-if="job.progress?.stage === 'downloading'"
+          :max="job.progress.bytesTotal || undefined"
+          :value="job.progress.bytesTotal ? job.progress.bytesDone : undefined"
+          aria-label="下载进度"
+        ></progress>
+        <button v-if="job.progress?.cancellable" type="button" @click="cancel">
+          取消任务
+        </button>
+      </template>
+      <template v-else-if="notice">
+        <p role="status" :class="{ error: notice.error }">
+          {{ notice.message }}
+        </p>
+        <button v-if="notice.retry" type="button" @click="notice.retry()">
+          重试
+        </button>
+        <button
+          type="button"
+          class="icon-button"
+          aria-label="关闭操作提示"
+          @click="notice = null"
+        >
+          <UiIcon name="close" />
+        </button>
+      </template>
+    </footer>
+  </div>
+
+  <AppDialog v-if="settings" title="游戏设置" @dismiss="settings = false">
+    <dl class="game-details">
+      <dt>Steam 状态</dt>
+      <dd>{{ gameStatus }}</dd>
+      <template v-if="game">
+        <dt>游戏目录</dt>
+        <dd>{{ game.directory }}</dd>
+        <dt>游戏构建</dt>
+        <dd>{{ game.buildId ?? "未知" }}</dd>
+      </template>
+      <template v-if="version">
+        <dt>管理器版本</dt>
+        <dd>{{ version }}</dd>
+      </template>
+    </dl>
+    <p v-if="gameError" class="error" role="status">{{ gameError }}</p>
+    <p v-if="game?.vanillaStatus === 'unsupportedLoader'" class="error">
+      检测到无法识别的加载器，处理后请重新检测。
+    </p>
+    <div class="dialog-actions">
+      <button type="button" :disabled="launchBusy || !!job" @click="detect()">
+        重新检测
+      </button>
+      <button
+        type="button"
+        class="primary"
+        :disabled="launchBusy || !!job"
+        @click="browseDirectory"
+      >
+        选择游戏目录
+      </button>
+    </div>
+    <section
+      v-if="legacyCount || legacyError"
+      class="migration-section"
+      aria-labelledby="migration-title"
+    >
+      <h3 id="migration-title">旧版配置迁移</h3>
+      <p v-if="legacyError" class="error" role="status">{{ legacyError }}</p>
+      <template v-else>
+        <p>
+          可将 {{ legacyCount }} 个旧配置连同模组和设置复制到当前的 data
+          文件夹。旧配置会保留。
+        </p>
+        <button
+          type="button"
+          :disabled="busy || launchBusy"
+          @click="migrateProfiles"
+        >
+          迁移旧配置
+        </button>
+      </template>
+    </section>
+  </AppDialog>
+  <InstallDialog
+    v-if="install"
+    :workspace="workspace"
+    :package-ref="install.packageRef"
+    :preferred="install.preferred"
+    @confirm="confirmInstall"
+    @dismiss="install = null"
+  />
+  <LocalImportDialog
+    v-if="localImportOpen"
+    :plan="localScan"
+    :error="localScanError"
+    :busy="busy || launchBusy"
+    @rescan="scanManualInstallation()"
+    @confirm="applyLocalImport"
+    @dismiss="localImportOpen = false"
+  />
+  <ShareDialog
+    v-if="shareOpen"
+    :key="shareDrop"
+    :dropped="shareDrop"
+    :profile="profile"
+    :busy="busy || launchBusy"
+    @dismiss="shareOpen = false"
+    @import="importSharedProfile"
+  />
+</template>

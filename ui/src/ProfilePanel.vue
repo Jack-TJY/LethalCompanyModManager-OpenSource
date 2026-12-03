@@ -1,0 +1,414 @@
+<script setup lang="ts">
+import { nextTick, ref, watch } from "vue";
+import AppDialog from "./AppDialog.vue";
+import InstalledMods from "./InstalledMods.vue";
+import UiIcon from "./UiIcon.vue";
+import {
+  applyProfileChange,
+  copyProfile,
+  deleteProfile,
+  readProfileLog,
+  type ChangePlan,
+  type ProfileLog,
+} from "./api/prototype";
+import type { Workspace } from "./workspace";
+
+const props = defineProps<{
+  workspace: Workspace;
+  status: string;
+  gameReady: boolean;
+  launchBusy: boolean;
+  canScanLocal: boolean;
+  localModsFound: boolean;
+}>();
+const emit = defineEmits<{
+  vanilla: [];
+  modded: [];
+  browse: [];
+  localImport: [];
+  share: [];
+}>();
+const {
+  profiles,
+  selected,
+  profile,
+  busy,
+  ready,
+  modsKey,
+  create,
+  run,
+  reportError,
+  job,
+} = props.workspace;
+const mode = ref<"create" | "copy" | null>(null);
+const name = ref("");
+const field = ref<HTMLInputElement | null>(null);
+const log = ref<ProfileLog | null>(null);
+const logOpen = ref(false);
+const logLoading = ref(false);
+const deleting = ref<{ id: string; name: string } | null>(null);
+
+watch(selected, () => {
+  log.value = null;
+  logOpen.value = false;
+});
+
+async function openEditor(action: "create" | "copy") {
+  mode.value = action;
+  name.value =
+    action === "copy" ? (profile.value?.name.slice(0, 43) ?? "") + " 副本" : "";
+  await nextTick();
+  field.value?.select();
+}
+
+async function saveProfile() {
+  const displayName = name.value.trim();
+  if (!displayName || !mode.value || busy.value) return;
+  try {
+    if (mode.value === "create") {
+      await create(displayName);
+    } else {
+      const source = selected.value;
+      const destination = crypto.randomUUID();
+      await run(
+        "copy",
+        "复制配置",
+        () => copyProfile(source, destination, displayName),
+        { destination },
+      );
+    }
+    mode.value = null;
+  } catch (error) {
+    reportError(error);
+  }
+}
+
+function confirmDelete() {
+  const target = deleting.value;
+  if (!target || busy.value || props.launchBusy || selected.value !== target.id)
+    return;
+  deleting.value = null;
+  void run("delete", "删除配置「" + target.name + "」", () =>
+    deleteProfile(target.id),
+  );
+}
+
+function applyChange(plan: ChangePlan) {
+  if (plan.profileId === selected.value && !plan.blockers.length) {
+    void run("change", "模组变更", () => applyProfileChange(plan));
+  }
+}
+
+async function refreshLog() {
+  const id = selected.value;
+  logOpen.value = true;
+  logLoading.value = true;
+  try {
+    const value = await readProfileLog(id);
+    if (selected.value === id) log.value = value;
+  } catch (error) {
+    reportError(error);
+  } finally {
+    logLoading.value = false;
+  }
+}
+</script>
+
+<template>
+  <section class="page" aria-labelledby="manage-title">
+    <header class="page-heading">
+      <div class="heading-line">
+        <h1 id="manage-title">模组管理</h1>
+        <span class="status-pill"
+          ><i :class="{ ready: gameReady }" aria-hidden="true"></i
+          >{{ status }}</span
+        >
+      </div>
+    </header>
+
+    <section class="launch-card" aria-labelledby="launch-title">
+      <div class="game-emblem"><UiIcon name="game" /></div>
+      <div class="launch-title">
+        <h2 id="launch-title">致命公司</h2>
+        <p class="muted">
+          {{ profile ? "当前配置 · " + profile.name : "尚未选择模组配置" }}
+        </p>
+      </div>
+      <div class="launch-actions">
+        <button
+          type="button"
+          class="primary"
+          :disabled="!gameReady || !profile?.installed || busy || launchBusy"
+          @click="emit('modded')"
+        >
+          <UiIcon name="play" /> 启动模组版
+        </button>
+        <button
+          type="button"
+          :disabled="!gameReady || !!job || launchBusy"
+          @click="emit('vanilla')"
+        >
+          启动原版
+        </button>
+      </div>
+    </section>
+
+    <section class="profile-card" aria-labelledby="profile-title">
+      <header class="profile-header">
+        <div class="profile-picker">
+          <h2 id="profile-title">游戏配置</h2>
+          <select
+            v-if="profiles.length"
+            v-model="selected"
+            :disabled="busy"
+            aria-label="当前配置"
+          >
+            <option v-for="item in profiles" :key="item.id" :value="item.id">
+              {{ item.name }}
+            </option>
+          </select>
+        </div>
+        <div class="profile-actions">
+          <button
+            type="button"
+            :disabled="busy || launchBusy"
+            @click="emit('share')"
+          >
+            共享配置
+          </button>
+          <button
+            v-if="canScanLocal"
+            type="button"
+            :disabled="busy || launchBusy"
+            @click="emit('localImport')"
+          >
+            {{ localModsFound ? "导入检测到的手装模组" : "导入手装模组" }}
+          </button>
+          <button type="button" :disabled="busy" @click="openEditor('create')">
+            <UiIcon name="plus" /> 新建配置
+          </button>
+          <button
+            v-if="profile"
+            type="button"
+            :disabled="busy || launchBusy"
+            @click="openEditor('copy')"
+          >
+            <UiIcon name="copy" /> 复制配置
+          </button>
+          <button
+            v-if="profile"
+            type="button"
+            class="error"
+            :disabled="busy || launchBusy"
+            @click="deleting = { id: profile.id, name: profile.name }"
+          >
+            删除配置
+          </button>
+        </div>
+      </header>
+      <form v-if="mode" class="profile-editor" @submit.prevent="saveProfile">
+        <input
+          ref="field"
+          v-model="name"
+          maxlength="48"
+          placeholder="配置名称"
+          aria-label="配置名称"
+          :disabled="busy"
+          required
+        />
+        <button class="primary" type="submit" :disabled="busy || !name.trim()">
+          {{ mode === "copy" ? "复制" : "创建" }}
+        </button>
+        <button type="button" :disabled="busy" @click="mode = null">
+          取消
+        </button>
+      </form>
+    </section>
+
+    <AppDialog v-if="deleting" title="删除配置" @dismiss="deleting = null">
+      <p>将删除「{{ deleting.name }}」及其模组文件和设置。此操作无法撤销。</p>
+      <div class="dialog-actions">
+        <button type="button" autofocus @click="deleting = null">取消</button>
+        <button
+          type="button"
+          class="error"
+          :disabled="busy || launchBusy || selected !== deleting.id"
+          @click="confirmDelete"
+        >
+          确认删除
+        </button>
+      </div>
+    </AppDialog>
+
+    <InstalledMods
+      v-if="selected"
+      :profile-id="selected"
+      :busy="busy || launchBusy"
+      :refresh-key="modsKey"
+      @apply="applyChange"
+    />
+    <section v-else class="empty-management" aria-labelledby="empty-title">
+      <h2 id="empty-title">已安装模组</h2>
+      <p class="muted">
+        {{ ready ? "新建配置后即可安装并管理模组。" : "正在读取本地配置…" }}
+      </p>
+    </section>
+
+    <div v-if="selected && !profile?.installed" class="empty-action">
+      <button type="button" @click="emit('browse')">
+        <UiIcon name="browse" /> 浏览模组
+      </button>
+    </div>
+    <section
+      v-if="profile?.installed"
+      class="log-section"
+      aria-label="加载日志"
+    >
+      <button type="button" :disabled="busy || logLoading" @click="refreshLog">
+        查看加载日志
+      </button>
+      <div v-if="logOpen && log">
+        <p v-if="!log.lines.length" class="muted">当前配置暂无加载日志。</p>
+        <template v-else>
+          <p class="muted">
+            插件加载尝试 {{ log.pluginLoadAttempts }} 次，错误
+            {{ log.pluginLoadErrors }} 次。
+          </p>
+          <pre>{{ log.lines.join("\n") }}</pre>
+        </template>
+      </div>
+    </section>
+  </section>
+</template>
+
+<style scoped>
+.launch-card,
+.profile-card,
+.empty-management,
+.log-section {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.launch-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 19px;
+  margin-bottom: 12px;
+  box-shadow: var(--shadow);
+}
+.game-emblem {
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: var(--hover);
+  color: var(--text);
+}
+.game-emblem svg {
+  width: 25px;
+  height: 25px;
+}
+.launch-title h2 {
+  font-size: 1.2rem;
+}
+.launch-title p {
+  margin: 4px 0 0;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+.launch-actions,
+.profile-actions,
+.profile-editor,
+.profile-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.profile-card {
+  padding: 13px 15px;
+}
+.profile-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.profile-picker h2 {
+  padding-right: 4px;
+}
+.profile-picker select {
+  max-width: min(240px, 100%);
+}
+.profile-editor {
+  padding-top: 12px;
+}
+.profile-editor input {
+  flex: 1 1 150px;
+}
+.empty-management,
+.log-section {
+  padding: 15px;
+  margin-top: 16px;
+}
+.empty-management p {
+  margin-bottom: 0;
+}
+.empty-action {
+  margin-top: 10px;
+}
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--border);
+  padding: 5px 10px;
+  background: var(--surface);
+  border-radius: 99px;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+.status-pill i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.status-pill i.ready {
+  background: var(--success);
+}
+pre {
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 0;
+}
+@media (max-width: 920px) {
+  .launch-card {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .launch-actions {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 480px) {
+  .launch-card {
+    gap: 11px;
+    padding: 12px;
+  }
+  .game-emblem {
+    width: 38px;
+    height: 38px;
+  }
+  .launch-actions button {
+    flex: 1 1 105px;
+  }
+}
+</style>

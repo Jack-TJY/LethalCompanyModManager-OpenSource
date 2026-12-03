@@ -1,0 +1,5 @@
+/node_modules/
+/ui/dist/
+/target/
+/src-tauri/target/
+/src-tauri/gen/

@@ -1,0 +1,537 @@
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+use lcmm_catalog::{Catalog, PackageRef};
+use lcmm_common::{AppError, TaskControl, TaskCtx, TaskFinished, TaskState};
+use lcmm_install::{
+    ChangeKind, ChangePlan, InstallPreview, InstalledMod, LaunchError, LocalImportPlan,
+    PREVIEW_REVISION, PlanError, Profile, ProfileLog, ResolvedPlan, SharedExport, SharedImportPlan,
+    Store, UpdateOptions,
+};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, async_runtime};
+use tauri_plugin_dialog::DialogExt;
+use uuid::Uuid;
+
+use crate::portable;
+
+pub struct Prototype {
+    store: Store,
+    active: Arc<Mutex<Option<ActiveTask>>>,
+    approved: Mutex<Option<ResolvedPlan>>,
+    approved_change: Mutex<Option<ChangePlan>>,
+    approved_import: Mutex<Option<LocalImportPlan>>,
+    approved_shared: Mutex<(Uuid, Option<SharedImportPlan>)>,
+    dropped_share: Mutex<Option<(Uuid, PathBuf)>>,
+}
+
+struct ActiveTask {
+    id: Uuid,
+    control: Arc<TaskControl>,
+}
+
+impl Prototype {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            store: Store::new(root),
+            active: Arc::default(),
+            approved: Mutex::new(None),
+            approved_change: Mutex::new(None),
+            approved_import: Mutex::new(None),
+            approved_shared: Mutex::default(),
+            dropped_share: Mutex::new(None),
+        }
+    }
+
+    pub fn note_share_drop(&self, paths: &[PathBuf]) -> Option<Uuid> {
+        let mut archives = paths.iter().filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("lcmm"))
+        });
+        let path = archives.next()?;
+        if archives.next().is_some() {
+            return None;
+        }
+        let mut pending = self.dropped_share.lock().ok()?;
+        let id = Uuid::new_v4();
+        *pending = Some((id, path.clone()));
+        Some(id)
+    }
+
+    fn take_share_drop(&self, id: Uuid) -> Result<PathBuf, AppError> {
+        let mut pending = self
+            .dropped_share
+            .lock()
+            .map_err(|_| AppError::OperationFailed)?;
+        if pending.as_ref().is_none_or(|(token, _)| *token != id) {
+            return Err(AppError::ShareInvalid);
+        }
+        pending
+            .take()
+            .map(|(_, path)| path)
+            .ok_or(AppError::ShareInvalid)
+    }
+
+    fn start(
+        &self,
+        app: AppHandle,
+        work: impl FnOnce(Store, &TaskCtx) -> Result<(), AppError> + Send + 'static,
+    ) -> Result<Uuid, AppError> {
+        let mut slot = self.active.lock().map_err(|_| AppError::OperationFailed)?;
+        if slot.is_some() {
+            return Err(AppError::OperationBusy);
+        }
+        let id = Uuid::new_v4();
+        let control = Arc::new(TaskControl::default());
+        *slot = Some(ActiveTask {
+            id,
+            control: control.clone(),
+        });
+        let emitter = app.clone();
+        let store = self.store.clone();
+        let active = self.active.clone();
+        let task = TaskCtx {
+            id,
+            control,
+            emit: Box::new(move |progress| {
+                let _ = emitter.emit("task:progress", progress);
+            }),
+        };
+        async_runtime::spawn(async move {
+            let result = async_runtime::spawn_blocking(move || work(store, &task))
+                .await
+                .unwrap_or(Err(AppError::OperationFailed));
+            if let Ok(mut slot) = active.lock() {
+                *slot = None;
+            }
+            let state = match result {
+                Ok(()) => TaskState::Succeeded,
+                Err(AppError::Cancelled) => TaskState::Cancelled,
+                Err(_) => TaskState::Failed,
+            };
+            let _ = app.emit(
+                "task:finished",
+                TaskFinished {
+                    task_id: id,
+                    state,
+                    error: result.err(),
+                },
+            );
+        });
+        Ok(id)
+    }
+}
+
+pub(crate) async fn blocking<R: Send + 'static, E: From<AppError> + Send + 'static>(
+    work: impl FnOnce() -> Result<R, E> + Send + 'static,
+) -> Result<R, E> {
+    async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|_| E::from(AppError::OperationFailed))?
+}
+
+#[tauri::command]
+pub async fn profile_create(
+    state: State<'_, Prototype>,
+    name: String,
+) -> Result<Profile, AppError> {
+    let store = state.store.clone();
+    blocking(move || store.create_profile(&name)).await
+}
+
+#[tauri::command]
+pub async fn profile_list(state: State<'_, Prototype>) -> Result<Vec<Profile>, AppError> {
+    let store = state.store.clone();
+    blocking(move || {
+        match store.recover_startup() {
+            Ok(())
+            | Err(
+                AppError::OperationBusy | AppError::GameAlreadyRunning | AppError::RecoveryPending,
+            ) => {}
+            Err(error) => return Err(error),
+        }
+        store.list_profiles()
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn profile_log(
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+) -> Result<ProfileLog, AppError> {
+    let store = state.store.clone();
+    blocking(move || store.log(profile_id)).await
+}
+
+#[tauri::command]
+pub fn profile_copy(
+    app: AppHandle,
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+    destination_id: Uuid,
+    name: String,
+) -> Result<Uuid, AppError> {
+    state.start(app, move |store, task| {
+        store.duplicate_profile(profile_id, destination_id, &name, task)
+    })
+}
+
+#[tauri::command]
+pub fn profile_delete(
+    app: AppHandle,
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+) -> Result<Uuid, AppError> {
+    state.start(app, move |store, task| {
+        store.delete_profile(profile_id, task)
+    })
+}
+
+#[tauri::command]
+pub async fn profile_migration_pending(state: State<'_, Prototype>) -> Result<usize, AppError> {
+    let store = state.store.clone();
+    blocking(move || match portable::legacy_directory() {
+        Some(legacy) => store.pending_migration(&legacy),
+        None => Ok(0),
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn profile_migrate(app: AppHandle, state: State<'_, Prototype>) -> Result<Uuid, AppError> {
+    let legacy = portable::legacy_directory().ok_or(AppError::DataUnavailable)?;
+    state.start(app, move |store, task| {
+        store.migrate_profiles(&legacy, task)
+    })
+}
+
+#[tauri::command]
+pub async fn profile_mods(
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+) -> Result<Vec<InstalledMod>, AppError> {
+    let store = state.store.clone();
+    blocking(move || store.installed_mods(profile_id)).await
+}
+
+#[tauri::command]
+pub async fn profile_local_import_preview(
+    state: State<'_, Prototype>,
+    directory: PathBuf,
+) -> Result<LocalImportPlan, AppError> {
+    let store = state.store.clone();
+    let plan = blocking(move || store.preview_local_import(&directory)).await?;
+    *state
+        .approved_import
+        .lock()
+        .map_err(|_| AppError::OperationFailed)? = Some(plan.clone());
+    Ok(plan)
+}
+
+#[tauri::command]
+pub fn profile_local_import_apply(
+    app: AppHandle,
+    state: State<'_, Prototype>,
+    revision: Uuid,
+    items: Vec<String>,
+    profile_id: Uuid,
+    name: String,
+) -> Result<Uuid, AppError> {
+    let plan = state
+        .approved_import
+        .lock()
+        .map_err(|_| AppError::OperationFailed)?
+        .as_ref()
+        .filter(|plan| plan.revision == revision)
+        .cloned()
+        .ok_or(AppError::LocalImportChanged)?;
+    state.start(app, move |store, task| {
+        store.apply_local_import(&plan, &items, profile_id, &name, task)
+    })
+}
+
+#[tauri::command]
+pub async fn profile_mod_updates(
+    state: State<'_, Prototype>,
+    catalog: State<'_, Arc<Catalog>>,
+    profile_id: Uuid,
+    package: PackageRef,
+    local_path: Option<String>,
+) -> Result<UpdateOptions, AppError> {
+    let store = state.store.clone();
+    let catalog = catalog.inner().clone();
+    blocking(move || store.check_updates(profile_id, &package, local_path.as_deref(), &catalog))
+        .await
+}
+
+#[tauri::command]
+pub async fn profile_share_export_preview(
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+) -> Result<SharedExport, AppError> {
+    let store = state.store.clone();
+    blocking(move || store.preview_shared_export(profile_id)).await
+}
+
+#[tauri::command]
+pub async fn profile_share_export_save(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+    settings: Vec<String>,
+) -> Result<bool, AppError> {
+    let store = state.store.clone();
+    blocking(move || {
+        let mut dialog = app
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .add_filter("LCMM 配置分享文件", &["lcmm"])
+            .set_title("导出配置分享文件")
+            .set_file_name("LCMM-profile.lcmm");
+        if let Ok(documents) = app.path().document_dir() {
+            dialog = dialog.set_directory(documents);
+        }
+        let Some(file) = dialog.blocking_save_file() else {
+            return Ok(false);
+        };
+        let mut path = file.into_path().map_err(|_| AppError::DataUnavailable)?;
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lcmm"))
+        {
+            let mut name = path
+                .file_name()
+                .ok_or(AppError::DataUnavailable)?
+                .to_os_string();
+            name.push(".lcmm");
+            path.set_file_name(name);
+        }
+        store.export_shared_archive(profile_id, &settings, &path)?;
+        Ok(true)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn profile_share_import_preview(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, Prototype>,
+    catalog: State<'_, Arc<Catalog>>,
+    dropped: Option<Uuid>,
+) -> Result<Option<SharedImportPlan>, PlanError> {
+    let store = state.store.clone();
+    let catalog = catalog.inner().clone();
+    let pending = dropped.map(|id| state.take_share_drop(id)).transpose()?;
+    let request = Uuid::new_v4();
+    *state
+        .approved_shared
+        .lock()
+        .map_err(|_| AppError::OperationFailed)? = (request, None);
+    let result = blocking(move || {
+        let path = match pending {
+            Some(path) => path,
+            None => {
+                let Some(file) = app
+                    .dialog()
+                    .file()
+                    .set_parent(&window)
+                    .add_filter("LCMM 配置分享文件", &["lcmm", "json"])
+                    .set_title("打开配置分享文件")
+                    .blocking_pick_file()
+                else {
+                    return Ok(None);
+                };
+                file.into_path().map_err(|_| AppError::DataUnavailable)?
+            }
+        };
+        store.preview_shared_file(&path, &catalog).map(Some)
+    })
+    .await?;
+    let mut approval = state
+        .approved_shared
+        .lock()
+        .map_err(|_| AppError::OperationFailed)?;
+    if approval.0 == request {
+        approval.1 = result.clone();
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn profile_share_import_apply(
+    app: AppHandle,
+    state: State<'_, Prototype>,
+    revision: Uuid,
+    profile_id: Uuid,
+    name: String,
+) -> Result<Uuid, AppError> {
+    let plan = state
+        .approved_shared
+        .lock()
+        .map_err(|_| AppError::OperationFailed)?
+        .1
+        .as_ref()
+        .filter(|plan| plan.revision == revision)
+        .cloned()
+        .ok_or(AppError::InstallPlanChanged)?;
+    state.start(app, move |store, task| {
+        store.import_shared(&plan, profile_id, &name, task)
+    })
+}
+
+#[tauri::command]
+pub async fn profile_change_preview(
+    state: State<'_, Prototype>,
+    catalog: State<'_, Arc<Catalog>>,
+    profile_id: Uuid,
+    package: PackageRef,
+    kind: ChangeKind,
+) -> Result<ChangePlan, PlanError> {
+    let store = state.store.clone();
+    let catalog = catalog.inner().clone();
+    let plan = blocking(move || store.preview_change(profile_id, &package, kind, &catalog)).await?;
+    *state
+        .approved_change
+        .lock()
+        .map_err(|_| AppError::OperationFailed)? = Some(plan.clone());
+    Ok(plan)
+}
+
+#[tauri::command]
+pub fn profile_change_apply(
+    app: AppHandle,
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+    revision: Uuid,
+) -> Result<Uuid, AppError> {
+    let plan = state
+        .approved_change
+        .lock()
+        .map_err(|_| AppError::OperationFailed)?
+        .as_ref()
+        .filter(|plan| plan.profile_id == profile_id && plan.revision == revision)
+        .cloned()
+        .ok_or(AppError::InstallPlanChanged)?;
+    state.start(app, move |store, task| store.apply_change(&plan, task))
+}
+
+#[tauri::command]
+pub async fn install_preview(
+    state: State<'_, Prototype>,
+    catalog: State<'_, Arc<Catalog>>,
+    profile_id: Uuid,
+    package: Option<PackageRef>,
+    link: Option<String>,
+) -> Result<InstallPreview, PlanError> {
+    let store = state.store.clone();
+    let catalog = catalog.inner().clone();
+    let preview = blocking(move || {
+        let root = match (package, link) {
+            (None, None) => {
+                return store
+                    .preview(profile_id)
+                    .map(InstallPreview::Legacy)
+                    .map_err(Into::into);
+            }
+            (Some(package), None) => catalog.detail(&package, false)?.data,
+            (None, Some(link)) => catalog.resolve_link(&link, false)?.data,
+            (Some(_), Some(_)) => return Err(AppError::CatalogInvalidQuery.into()),
+        };
+        store
+            .preview_resolved(profile_id, root, &catalog)
+            .map(InstallPreview::Resolved)
+    })
+    .await?;
+    if let InstallPreview::Resolved(plan) = &preview {
+        *state
+            .approved
+            .lock()
+            .map_err(|_| AppError::OperationFailed)? = Some(plan.clone());
+    }
+    Ok(preview)
+}
+
+#[tauri::command]
+pub fn install_apply(
+    app: AppHandle,
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+    revision: String,
+) -> Result<Uuid, AppError> {
+    if revision == PREVIEW_REVISION {
+        return state.start(app, move |store, task| {
+            store.install(profile_id, &revision, task)
+        });
+    }
+    let revision = Uuid::parse_str(&revision).map_err(|_| AppError::InstallPlanChanged)?;
+    let plan = state
+        .approved
+        .lock()
+        .map_err(|_| AppError::OperationFailed)?
+        .as_ref()
+        .filter(|plan| plan.profile_id == profile_id && plan.revision == revision)
+        .cloned()
+        .ok_or(AppError::InstallPlanChanged)?;
+    state.start(app, move |store, task| store.apply_resolved(&plan, task))
+}
+
+#[tauri::command]
+pub async fn game_launch(
+    app: AppHandle,
+    state: State<'_, Prototype>,
+    directory: PathBuf,
+    profile_id: Option<Uuid>,
+) -> Result<Option<Uuid>, LaunchError> {
+    if let Some(id) = profile_id {
+        return Ok(Some(state.start(app, move |store, task| {
+            store.launch_modded(&directory, id, task)
+        })?));
+    }
+    let store = state.store.clone();
+    blocking(move || store.launch_vanilla(&directory)).await?;
+    Ok(None)
+}
+
+#[tauri::command]
+pub fn task_cancel(state: State<'_, Prototype>, task_id: Uuid) -> Result<bool, AppError> {
+    let slot = state.active.lock().map_err(|_| AppError::OperationFailed)?;
+    let Some(task) = slot.as_ref().filter(|task| task.id == task_id) else {
+        return Ok(false);
+    };
+    Ok(task.control.request_cancel())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_share_drop_is_single_use_and_newest_file_wins() {
+        let prototype = Prototype::new(PathBuf::new());
+        let first = PathBuf::from("first.lcmm");
+        let second = PathBuf::from("second.LCMM");
+        assert_eq!(
+            prototype.note_share_drop(&[PathBuf::from("old.json")]),
+            None
+        );
+        assert_eq!(
+            prototype.note_share_drop(&[first.clone(), second.clone()]),
+            None
+        );
+        let old = prototype.note_share_drop(&[first]).unwrap();
+        let current = prototype
+            .note_share_drop(std::slice::from_ref(&second))
+            .unwrap();
+        assert_eq!(prototype.take_share_drop(old), Err(AppError::ShareInvalid));
+        assert_eq!(prototype.take_share_drop(current), Ok(second));
+        assert_eq!(
+            prototype.take_share_drop(current),
+            Err(AppError::ShareInvalid)
+        );
+    }
+}

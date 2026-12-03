@@ -1,0 +1,213 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { PackageRef } from "./catalog";
+
+export interface Profile {
+  id: string;
+  name: string;
+  installed: boolean;
+}
+
+export interface InstallPlan {
+  profileId: string;
+  revision: string;
+  installed: boolean;
+  downloadBytes?: number;
+  loaderSubstitutions?: string[];
+  packages: {
+    namespace: string;
+    name: string;
+    version: string;
+    installed?: boolean;
+    enabled?: boolean;
+    requiredBy?: string[];
+  }[];
+}
+
+export interface ProfileLog {
+  moreCompanyLoaded: boolean;
+  chainloaderStarted: boolean;
+  pluginLoadAttempts: number;
+  pluginLoadErrors: number;
+  lines: string[];
+}
+
+export type ChangeKind = "enable" | "disable" | "remove" | "update";
+
+export interface InstalledMod {
+  namespace: string;
+  name: string;
+  version: string;
+  enabled: boolean;
+  direct: boolean;
+  loader: boolean;
+  local: boolean;
+  localPath: string | null;
+}
+
+export interface LocalImportPlan {
+  revision: string;
+  unsupportedLoader: boolean;
+  issues: string[];
+  items: {
+    path: string;
+    name: string;
+    files: string[];
+    verified: { namespace: string; name: string; version: string } | null;
+    declared: {
+      name: string;
+      versionNumber: string;
+      dependencies: string[];
+    } | null;
+    unresolvedDependencies: string[];
+    duplicateBinary: boolean;
+  }[];
+}
+
+export interface ShareManifest {
+  loader: string | null;
+  packages: {
+    namespace: string;
+    name: string;
+    version: string;
+    enabled: boolean;
+    direct: boolean;
+  }[];
+  manualMods?: string[];
+  settings?: { name: string }[];
+}
+
+export interface ShareImportPlan {
+  revision: string;
+  manifest: ShareManifest;
+  downloadBytes: number;
+  bundled: string[];
+  dependencyWarnings: string[];
+}
+
+export interface UpdateOptions {
+  installedVersion: string;
+  versions: string[];
+  stale: boolean;
+}
+
+export interface ChangePlan {
+  profileId: string;
+  revision: string;
+  kind: ChangeKind;
+  target: Pick<InstalledMod, "namespace" | "name" | "version">;
+  nextVersion: string | null;
+  affected: string[];
+  blockers: string[];
+  install: InstallPlan | null;
+}
+
+export const stages = {
+  downloading: "下载软件包",
+  extracting: "解包到暂存目录",
+  copying: "复制配置文件",
+  publishing: "写入配置",
+  preparing: "准备加载器",
+  starting: "等待 Steam 启动游戏",
+  running: "游戏正在运行",
+  cleaning: "检查部署文件",
+};
+
+export interface TaskProgress {
+  taskId: string;
+  stage: keyof typeof stages;
+  bytesDone: number;
+  bytesTotal: number | null;
+  cancellable: boolean;
+}
+
+export interface TaskFinished {
+  taskId: string;
+  state: "succeeded" | "failed" | "cancelled";
+  error: { code: string } | null;
+}
+
+export const listProfiles = () => invoke<Profile[]>("profile_list");
+export const previewShareExport = (profileId: string) =>
+  invoke<{
+    manifest: ShareManifest;
+    settings: string[];
+    bundled: string[];
+    dependencyWarnings: string[];
+  }>("profile_share_export_preview", { profileId });
+export const saveShare = (profileId: string, settings: string[]) =>
+  invoke<boolean>("profile_share_export_save", { profileId, settings });
+export const openShare = (dropped?: string) =>
+  invoke<ShareImportPlan | null>("profile_share_import_preview", { dropped });
+export const applyShare = (revision: string, profileId: string, name: string) =>
+  invoke<string>("profile_share_import_apply", { revision, profileId, name });
+export const deleteProfile = (profileId: string) =>
+  invoke<string>("profile_delete", { profileId });
+export const scanLocalMods = (directory: string) =>
+  invoke<LocalImportPlan>("profile_local_import_preview", { directory });
+export const importLocalMods = (
+  revision: string,
+  items: string[],
+  profileId: string,
+  name: string,
+) =>
+  invoke<string>("profile_local_import_apply", {
+    revision,
+    items,
+    profileId,
+    name,
+  });
+export const countLegacyProfiles = () =>
+  invoke<number>("profile_migration_pending");
+export const migrateLegacyProfiles = () => invoke<string>("profile_migrate");
+export const createProfile = (name: string) =>
+  invoke<Profile>("profile_create", { name });
+export const copyProfile = (
+  profileId: string,
+  destinationId: string,
+  name: string,
+) => invoke<string>("profile_copy", { profileId, destinationId, name });
+export const listProfileMods = (profileId: string) =>
+  invoke<InstalledMod[]>("profile_mods", { profileId });
+export const checkModUpdates = (profileId: string, item: InstalledMod) =>
+  invoke<UpdateOptions>("profile_mod_updates", {
+    profileId,
+    localPath: item.localPath,
+    package: {
+      namespace: item.namespace,
+      name: item.name,
+      version: null,
+    } satisfies PackageRef,
+  });
+export const previewProfileChange = (
+  profileId: string,
+  item: InstalledMod,
+  kind: ChangeKind,
+  version: string | null = null,
+) =>
+  invoke<ChangePlan>("profile_change_preview", {
+    profileId,
+    package: {
+      namespace: item.namespace,
+      name: item.name,
+      version,
+    } satisfies PackageRef,
+    kind,
+  });
+export const applyProfileChange = (plan: ChangePlan) =>
+  invoke<string>("profile_change_apply", {
+    profileId: plan.profileId,
+    revision: plan.revision,
+  });
+export const previewInstall = (profileId: string, packageRef: PackageRef) =>
+  invoke<InstallPlan>("install_preview", { profileId, package: packageRef });
+export const applyInstall = (plan: InstallPlan) =>
+  invoke<string>("install_apply", {
+    profileId: plan.profileId,
+    revision: plan.revision,
+  });
+export const launchModded = (directory: string, profileId: string) =>
+  invoke<string>("game_launch", { directory, profileId });
+export const readProfileLog = (profileId: string) =>
+  invoke<ProfileLog>("profile_log", { profileId });
+export const cancelTask = (taskId: string) =>
+  invoke<boolean>("task_cancel", { taskId });

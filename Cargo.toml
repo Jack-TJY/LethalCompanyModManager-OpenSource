@@ -1,0 +1,3 @@
+[workspace]
+members = ["core/common", "core/profile", "core/steam", "modules/catalog", "modules/install", "modules/share", "src-tauri"]
+resolver = "3"
