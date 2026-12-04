@@ -21,8 +21,8 @@ use crate::{
 pub const PREVIEW_REVISION: &str = "m0-morecompany-1.14.0-bepinex-5.4.2305";
 pub const PROXY_SHA: &str = "8c6cdbc38836dee87e3368f5de1994d7c0ccebf29e4ce7aba3c0981f9375412c";
 pub const PROXY_SOURCE: &str = "bootstrap/winhttp.dll";
-const MAX_DOWNLOAD: u64 = 128 * 1024 * 1024;
-const MAX_EXTRACTED: u64 = 128 * 1024 * 1024;
+const MAX_DOWNLOAD: u64 = 500 * 1024 * 1024;
+const MAX_EXTRACTED: u64 = MAX_DOWNLOAD;
 const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 const BAD: AppError = AppError::PackageInvalid;
 const IO: AppError = AppError::DataUnavailable;
@@ -247,6 +247,10 @@ pub(super) fn stage_package_checked(
         task,
         false,
     )?;
+    // An archive larger than the whole cache can still be installed from staging.
+    if pending.as_file().metadata().map_err(|_| IO)?.len() > MAX_CACHE_BYTES {
+        return Ok((digest, files));
+    }
     let destination = cache.join(format!("{prefix}{digest}.zip"));
     pending.persist(&destination).map_err(|_| IO)?;
     prune_cache(cache, Some(&destination))?;
@@ -434,8 +438,10 @@ fn extract(
         task.check_cancelled()?;
         let mut entry = zip.by_index(index).map_err(|_| BAD)?;
         entry.enclosed_name().ok_or(BAD)?;
-        let raw_name = entry.name().map_err(|_| BAD)?;
-        let name = raw_name.trim_end_matches('/');
+        let normalized_name = entry.name().map_err(|_| BAD)?.replace('\\', "/");
+        let name = normalized_name
+            .strip_suffix('/')
+            .unwrap_or(&normalized_name);
         if !valid_name(name)
             || !seen.insert(name.to_ascii_lowercase())
             || entry.is_symlink()
@@ -663,7 +669,7 @@ mod tests {
             manifest,
             &[
                 "plain.dll",
-                "BepInEx/plugins/resources/data",
+                r"BepInEx\plugins/resources\data",
                 "config/sample.cfg",
                 "patchers/example.dll",
                 "winhttp.dll",
@@ -705,6 +711,32 @@ mod tests {
             ),
             Err(BAD)
         );
+    }
+
+    #[test]
+    fn validates_windows_separators_before_deploying_entries() {
+        let manifest = br#"{"name":"Sample","version_number":"1.0.0","dependencies":[]}"#;
+        for names in [
+            vec![r"BepInEx\plugins\..\escape.dll"],
+            vec![r"\absolute.dll"],
+            vec![r"C:\escape.dll"],
+            vec![r"BepInEx\config\a.cfg", "BepInEx/config/A.cfg"],
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let archive = sample_zip(manifest, &names);
+            assert_eq!(
+                extract(
+                    &sample_version(),
+                    &[],
+                    archive.path(),
+                    directory.path(),
+                    &sample_task(),
+                    false
+                ),
+                Err(BAD),
+                "{names:?}"
+            );
+        }
     }
 
     #[test]
@@ -755,7 +787,7 @@ mod tests {
 
     #[test]
     fn download_supports_large_packages_with_a_size_limit() {
-        let size = 65 * 1024 * 1024;
+        let size = 500 * 1024 * 1024;
         assert!(
             transfer(
                 io::repeat(0).take(size),
@@ -766,10 +798,14 @@ mod tests {
             .is_ok()
         );
         assert_eq!(
+            transfer(io::empty(), &mut io::sink(), Some(size + 1), &sample_task()),
+            Err(AppError::PackageDownloadTooLarge)
+        );
+        assert_eq!(
             transfer(
-                io::empty(),
+                io::repeat(0).take(size + 1),
                 &mut io::sink(),
-                Some(MAX_DOWNLOAD + 1),
+                None,
                 &sample_task()
             ),
             Err(AppError::PackageDownloadTooLarge)

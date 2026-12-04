@@ -12,12 +12,14 @@
 
 ## 文件、缓存与恢复
 
-- `cache/packages/` 按包身份、版本和 SHA-256 保存通过校验的 ZIP。每包下载和解包上限均为 128 MiB，缓存上限为 256 MiB。下载包超限时会显示单独的提示。复用前重新核对 SHA-256。BepInExPack 与原型 MoreCompany 包还核对既有固定摘要。包清单须与预览的包名、版本和依赖一致，支持 UTF-8 BOM。解包拒绝越界路径、链接、重名和目标文件冲突。
+- `cache/packages/` 按包身份、版本和 SHA-256 保存通过校验的 ZIP。每包下载和解包上限均为 500 MiB。下载缓存上限为 256 MiB；超过缓存容量的单个 ZIP 从暂存区安装，成功后释放。下载包超限时会显示单独的提示。复用前重新核对 SHA-256。BepInExPack 与原型 MoreCompany 包还核对既有固定摘要。包清单须与预览的包名、版本和依赖一致，支持 UTF-8 BOM。解包拒绝越界路径、链接、重名和目标文件冲突。
 - 常规包文件放入独立运行目录，默认位于包名隔离的 `BepInEx/plugins/` 子目录。按归档布局将 `patchers`、`core`、`monomod` 和 `config` 写到对应位置。安装只写选中的配置。游戏运行期间阻止提交。
 - 任务下载和解包时可取消。提交之前构建并校验临时运行目录和新清单，并复制配置里现有的文件。提交时暂存旧运行目录，随后发布新运行目录。发布失败时还原旧目录。重启后检测到中断时，恢复上一个可用目录或清理已提交事务的备份。
 - 新运行清单沿用 `runtime/lock.json`，schema 2 保存精确版本、作者声明的依赖、直接安装标记、归档摘要与受管文件。旧 schema 1 仍可读取及启动，原样保留至下一次成功安装。复制旧配置时保留用户文件，旧清单的归属记录仅声明原型已明确管理的文件。
 
 ## 验收记录
+
+- Chinese_Localized_Translation `0.1.2` 的前置 GameTranslator `2.4.1` 使用反斜杠记录 ZIP 路径，旧版解包时返回 `PACKAGE_INVALID`。修复后，联网测试 `live_installs_chinese_localized_translation` 在 Windows 临时配置中完成安装，核实简体和繁体翻译文件均写入预期目录。此次验证限于安装，游戏内显示待验证。
 
 - Lategame_Upgrades `3.14.3` 的社区详情显示 6 个依赖，预览数组只包含 4 个。目录在数量不符时读取同一版本的完整依赖。联网测试 `live_installs_lategame_upgrades` 在临时配置中安装了 CSync 和 Interactive_Terminal_API，通过 ZIP 清单校验，并确认 MoreShipUpgrades.dll 已写入。
 
