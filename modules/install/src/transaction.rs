@@ -221,6 +221,8 @@ pub(super) fn apply(
     let previous = replace
         .map(|version| take_package(&mut existing, version))
         .transpose()?;
+    let mut skipped = omitted(previous.as_ref());
+    let mut replacing = previous.is_some();
     let stage = staging(root, task)?;
     let candidate = stage.path().join("runtime");
     fs::create_dir(&candidate).map_err(|_| IO)?;
@@ -232,9 +234,19 @@ pub(super) fn apply(
             let (sha256, files) =
                 packages::stage_package(&client, package, &cache, &candidate, task)?;
             let is_root = package.version.key() == plan.root.key();
+            let old = existing
+                .packages
+                .iter()
+                .position(|item| item.version.key() == package.version.key())
+                .map(|index| existing.packages.remove(index));
+            if old.is_some() {
+                skipped.extend(omitted(old.as_ref()));
+                replacing = true;
+            }
             let mut installed = InstalledPackage {
                 version: package.version.clone(),
-                direct: is_root && previous.as_ref().is_none_or(|item| item.direct),
+                direct: old.as_ref().is_some_and(|item| item.direct)
+                    || is_root && previous.as_ref().is_none_or(|item| item.direct),
                 enabled: true,
                 sha256,
                 declared_dependencies: package.dependencies.clone(),
@@ -247,13 +259,7 @@ pub(super) fn apply(
         }
     }
     if existing.baseline.is_some() {
-        copy_runtime(
-            runtime,
-            &candidate,
-            task,
-            &omitted(previous.as_ref()),
-            previous.is_some(),
-        )?;
+        copy_runtime(runtime, &candidate, task, &skipped, replacing)?;
     }
     if replace.is_none()
         && let Some(installed) = existing

@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     ProfileFile, Store, deployment,
-    resolve::{self, Metadata, PlanError, ResolvedPlan, Version},
+    resolve::{self, Metadata, PlanError, ResolvedPlan, Version, version_number},
     transaction::{self, InstalledPackage, RuntimeState},
 };
 
@@ -342,9 +342,7 @@ fn dependants(
     let mut affected = BTreeSet::new();
     while let Some(required) = pending.pop() {
         for (package, dependencies) in &graph {
-            if dependencies
-                .iter()
-                .any(|item| same_version(item, &required))
+            if dependencies.iter().any(|item| required.satisfies(item))
                 && visited.insert(package.version.key())
             {
                 affected.insert(package.version.full_name());
@@ -363,13 +361,13 @@ fn prerequisites(
     let mut affected = BTreeSet::new();
     let mut blocked = BTreeSet::new();
     while let Some(required) = pending.pop() {
-        let name = required.full_name();
+        let installed = snapshot
+            .packages
+            .iter()
+            .find(|item| item.version.satisfies(&required));
+        let name = installed.map_or_else(|| required.full_name(), |item| item.version.full_name());
         if affected.insert(name.clone()) {
-            match snapshot
-                .packages
-                .iter()
-                .find(|item| same_version(&item.version, &required))
-            {
+            match installed {
                 Some(package) if package.enabled => pending.extend(dependencies(package)?),
                 _ => {
                     blocked.insert(name);
@@ -378,23 +376,4 @@ fn prerequisites(
         }
     }
     Ok((affected, blocked))
-}
-
-fn same_version(left: &Version, right: &Version) -> bool {
-    left.version == right.version && left.key() == right.key()
-}
-
-fn version_number(value: &str) -> Option<[u32; 3]> {
-    let mut parts = value.split('.');
-    let mut version = [0; 3];
-    for part in &mut version {
-        let text = parts.next()?;
-        if text.len() > 1 && text.starts_with('0')
-            || !text.bytes().all(|byte| byte.is_ascii_digit())
-        {
-            return None;
-        }
-        *part = text.parse().ok()?;
-    }
-    parts.next().is_none().then_some(version)
 }

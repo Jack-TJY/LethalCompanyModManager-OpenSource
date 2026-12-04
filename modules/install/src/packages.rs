@@ -21,7 +21,7 @@ use crate::{
 pub const PREVIEW_REVISION: &str = "m0-morecompany-1.14.0-bepinex-5.4.2305";
 pub const PROXY_SHA: &str = "8c6cdbc38836dee87e3368f5de1994d7c0ccebf29e4ce7aba3c0981f9375412c";
 pub const PROXY_SOURCE: &str = "bootstrap/winhttp.dll";
-const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
+const MAX_DOWNLOAD: u64 = 128 * 1024 * 1024;
 const MAX_EXTRACTED: u64 = 128 * 1024 * 1024;
 const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 const BAD: AppError = AppError::PackageInvalid;
@@ -352,7 +352,7 @@ fn transfer(
 ) -> Result<String, AppError> {
     let net = AppError::PackageDownloadFailed;
     if total.is_some_and(|length| length > MAX_DOWNLOAD) {
-        return Err(BAD);
+        return Err(AppError::PackageDownloadTooLarge);
     }
     let mut hash = Sha256::new();
     let mut bytes = 0;
@@ -368,7 +368,7 @@ fn transfer(
         }
         bytes += read as u64;
         if bytes > MAX_DOWNLOAD {
-            return Err(BAD);
+            return Err(AppError::PackageDownloadTooLarge);
         }
         output.write_all(&buffer[..read]).map_err(|_| IO)?;
         hash.update(&buffer[..read]);
@@ -751,6 +751,29 @@ mod tests {
             Err(BAD)
         );
         assert_eq!(fs::read(path).unwrap(), b"original");
+    }
+
+    #[test]
+    fn download_supports_large_packages_with_a_size_limit() {
+        let size = 65 * 1024 * 1024;
+        assert!(
+            transfer(
+                io::repeat(0).take(size),
+                &mut io::sink(),
+                Some(size),
+                &sample_task()
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            transfer(
+                io::empty(),
+                &mut io::sink(),
+                Some(MAX_DOWNLOAD + 1),
+                &sample_task()
+            ),
+            Err(AppError::PackageDownloadTooLarge)
+        );
     }
 
     #[test]

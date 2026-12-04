@@ -114,8 +114,15 @@ pub(crate) struct RemoteDetail {
     pub(crate) download_count: u64,
     pub(crate) size: u64,
     pub(crate) categories: Vec<Category>,
+    pub(crate) dependency_count: usize,
     pub(crate) dependencies: Vec<Dependency>,
     pub(crate) is_deprecated: bool,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct VersionDependencies {
+    pub(crate) full_name: String,
+    pub(crate) dependencies: Vec<String>,
 }
 
 #[derive(Deserialize)]

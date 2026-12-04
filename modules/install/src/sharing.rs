@@ -190,11 +190,11 @@ fn export_manifest(state: transaction::RuntimeState) -> Result<Manifest, AppErro
             .find(|entry| entry.version.is_loader())
             .map(|entry| entry.version.version.clone()),
     );
-    let installed: BTreeSet<_> = state
+    let installed: Vec<_> = state
         .packages
         .iter()
         .filter(|item| item.enabled)
-        .map(|item| item.version.full_name())
+        .map(|item| &item.version)
         .collect();
     let installed_keys: BTreeSet<_> = state
         .packages
@@ -220,8 +220,11 @@ fn export_manifest(state: transaction::RuntimeState) -> Result<Manifest, AppErro
             .filter(|name| {
                 candidates[*name].dependencies.iter().any(|required| {
                     Version::parse(required).is_none_or(|version| {
-                        let full_name = version.resolved_dependency().full_name();
-                        !installed.contains(&full_name) && !rebuildable.contains(&full_name)
+                        let required = version.resolved_dependency();
+                        !installed.iter().any(|item| item.satisfies(&required))
+                            && !rebuildable
+                                .iter()
+                                .any(|name| candidates[name].version().satisfies(&required))
                     })
                 })
             })
@@ -366,7 +369,7 @@ fn prepare_bundle(
                     let declared = Version::parse(entry)?;
                     let required = declared.resolved_dependency();
                     let (selected, enabled) = versions.get(&required.key())?;
-                    (*enabled && selected.version == required.version).then_some(
+                    (*enabled && selected.satisfies(&required)).then_some(
                         lcmm_catalog::Dependency {
                             namespace: declared.namespace,
                             name: declared.name,
@@ -418,14 +421,14 @@ fn recognized_signature(
 }
 
 fn dependency_warnings(manifest: &Manifest, recognized: &[String]) -> Vec<String> {
-    let mut enabled: BTreeSet<_> = manifest
+    let mut enabled: Vec<_> = manifest
         .packages
         .iter()
         .filter(|item| item.enabled)
-        .map(|item| shared_version(item).full_name())
+        .map(shared_version)
         .collect();
     if manifest.loader.is_some() {
-        enabled.insert(Version::loader().full_name());
+        enabled.push(Version::loader());
     }
     SIGNATURES
         .iter()
@@ -433,7 +436,7 @@ fn dependency_warnings(manifest: &Manifest, recognized: &[String]) -> Vec<String
         .flat_map(|item| {
             item.dependencies.iter().filter_map(|dependency| {
                 let version = Version::parse(dependency)?.resolved_dependency();
-                (!enabled.contains(&version.full_name()))
+                (!enabled.iter().any(|item| item.satisfies(&version)))
                     .then(|| format!("{} → {}", item.version().full_name(), version.full_name()))
             })
         })

@@ -71,9 +71,9 @@ fn identifies_transitive_dependants_before_uninstall_or_update() {
     let snapshot = || RuntimeState {
         packages: vec![
             fixture("Shared", &[], true),
-            fixture("First", &["Fixture-Shared-1.0.0"], true),
+            fixture("First", &["Fixture-Shared-0.9.0"], true),
             fixture("Second", &["Fixture-First-1.0.0"], true),
-            fixture("Third", &["Fixture-Shared-1.0.0"], false),
+            fixture("Third", &["Fixture-Shared-0.9.0"], false),
         ],
         ..Default::default()
     };
@@ -100,7 +100,7 @@ fn identifies_transitive_dependants_before_uninstall_or_update() {
 fn enabling_requires_each_dependency_to_be_enabled() {
     let snapshot = RuntimeState {
         packages: vec![
-            fixture("Root", &["Fixture-Lib-1.0.0"], false),
+            fixture("Root", &["Fixture-Lib-0.9.0"], false),
             fixture("Lib", &["Fixture-Common-1.0.0"], true),
             fixture("Common", &[], false),
         ],
@@ -118,6 +118,7 @@ fn enabling_requires_each_dependency_to_be_enabled() {
         plan.blockers,
         BTreeSet::from(["Fixture-Common-1.0.0".into()])
     );
+    assert!(plan.affected.contains("Fixture-Lib-1.0.0"));
     assert_eq!(plan.affected.len(), 2);
 }
 

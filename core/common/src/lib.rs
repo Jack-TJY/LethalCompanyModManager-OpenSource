@@ -35,6 +35,7 @@ pub enum AppError {
     PackageFileConflict,
     InstallRecoveryPending,
     PackageDownloadFailed,
+    PackageDownloadTooLarge,
     PackageInvalid,
     Cancelled,
     GameAlreadyRunning,
