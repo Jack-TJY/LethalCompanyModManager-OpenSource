@@ -59,6 +59,17 @@ impl Version {
         }
     }
 
+    pub(super) fn satisfies(&self, required: &Self) -> bool {
+        self.key() == required.key()
+            && if self.is_loader() {
+                self.version == required.version
+            } else {
+                version_number(&self.version)
+                    .zip(version_number(&required.version))
+                    .is_some_and(|(actual, minimum)| actual >= minimum)
+            }
+    }
+
     pub(super) fn valid(&self) -> bool {
         let identifier = |value: &str| {
             !value.is_empty()
@@ -69,13 +80,23 @@ impl Version {
         };
         identifier(&self.namespace)
             && identifier(&self.name)
-            && self.version.split('.').count() == 3
-            && self.version.split('.').all(|value| {
-                value.bytes().all(|byte| byte.is_ascii_digit())
-                    && !(value.len() > 1 && value.starts_with('0'))
-                    && value.parse::<u32>().is_ok()
-            })
+            && version_number(&self.version).is_some()
     }
+}
+
+pub(super) fn version_number(value: &str) -> Option<[u32; 3]> {
+    let mut parts = value.split('.');
+    let mut version = [0; 3];
+    for part in &mut version {
+        let text = parts.next()?;
+        if text.len() > 1 && text.starts_with('0')
+            || !text.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        *part = text.parse().ok()?;
+    }
+    parts.next().is_none().then_some(version)
 }
 
 impl From<Version> for PackageRef {
@@ -172,7 +193,7 @@ pub(super) fn plan(
     profile_id: Uuid,
     runtime: RuntimeState,
     root: Metadata,
-    lookup: impl FnMut(&PackageRef) -> Result<Metadata, AppError>,
+    mut lookup: impl FnMut(&PackageRef) -> Result<Metadata, AppError>,
 ) -> Result<ResolvedPlan, PlanError> {
     let root_version = root.version.clone();
     let root_key = root_version.key();
@@ -180,22 +201,45 @@ pub(super) fn plan(
         .packages
         .iter()
         .any(|installed| installed.direct && installed.version.key() == root_key);
-    let mut resolver = Resolver {
-        lookup,
-        installed: runtime
-            .packages
-            .iter()
-            .map(|package| (package.version.key(), package))
-            .collect(),
-        selected: BTreeMap::new(),
-        visiting: BTreeSet::new(),
-        order: Vec::new(),
-        loader_substitutions: BTreeSet::new(),
+    // A later edge can require upgrading a package already visited in this pass.
+    // Rebuild the graph so only the replacement's dependencies reach the plan.
+    let mut upgrades = BTreeSet::new();
+    let mut resolver = loop {
+        let mut resolver = Resolver {
+            lookup: &mut lookup,
+            pinned: runtime
+                .packages
+                .iter()
+                .filter(|package| !upgrades.contains(&package.version.key()))
+                .map(|package| (package.version.key(), &package.version))
+                .collect(),
+            installed: runtime
+                .packages
+                .iter()
+                .map(|item| (item.version.key(), item))
+                .collect(),
+            locked: false,
+            selected: BTreeMap::new(),
+            visiting: BTreeSet::new(),
+            order: Vec::new(),
+            loader_substitutions: BTreeSet::new(),
+        };
+        if let Err(error) = resolver.visit(root_version.clone(), None, Some(&root)) {
+            if error.code == AppError::DependencyConflict
+                && let Some(required) = error.package.as_deref().and_then(Version::parse)
+                && required.key() != root_key
+                && resolver.pinned.contains_key(&required.key())
+                && upgrades.insert(required.key())
+            {
+                continue;
+            }
+            return Err(error);
+        }
+        if !root_version.is_loader() {
+            resolver.visit(Version::loader(), Some(&root_version), None)?;
+        }
+        break resolver;
     };
-    resolver.visit(root_version.clone(), None, Some(root))?;
-    if !root_version.is_loader() {
-        resolver.visit(Version::loader(), Some(&root_version), None)?;
-    }
     let packages: Vec<_> = resolver
         .order
         .iter()
@@ -229,6 +273,8 @@ pub(super) fn plan(
 
 struct Resolver<'a, F> {
     lookup: F,
+    pinned: BTreeMap<String, &'a Version>,
+    locked: bool,
     installed: BTreeMap<String, &'a InstalledPackage>,
     selected: BTreeMap<String, PlanPackage>,
     visiting: BTreeSet<String>,
@@ -241,14 +287,12 @@ pub(super) fn locked_packages(
     mut lookup: impl FnMut(&PackageRef) -> Result<Metadata, AppError>,
 ) -> Result<Vec<PlanPackage>, PlanError> {
     let mut resolver = Resolver {
-        lookup: |request: &PackageRef| {
-            let key = format!("{}/{}", request.namespace, request.name).to_ascii_lowercase();
-            let (version, _) = expected.get(&key).ok_or(AppError::DependencyMissing)?;
-            if request.version.as_deref() != Some(version.version.as_str()) {
-                return Err(AppError::DependencyConflict);
-            }
-            lookup(request)
-        },
+        lookup: &mut lookup,
+        pinned: expected
+            .iter()
+            .map(|(key, (version, _))| (key.clone(), version))
+            .collect(),
+        locked: true,
         installed: BTreeMap::new(),
         selected: BTreeMap::new(),
         visiting: BTreeSet::new(),
@@ -293,7 +337,7 @@ impl<F: FnMut(&PackageRef) -> Result<Metadata, AppError>> Resolver<'_, F> {
         &mut self,
         mut version: Version,
         parent: Option<&Version>,
-        detail: Option<Metadata>,
+        detail: Option<&Metadata>,
     ) -> Result<(), PlanError> {
         let package = version.full_name();
         let required_by = parent.map(Version::full_name);
@@ -318,13 +362,19 @@ impl<F: FnMut(&PackageRef) -> Result<Metadata, AppError>> Resolver<'_, F> {
             }
         }
         let key = version.key();
-        if let Some(selected) = self.selected.get(&key)
-            && selected.version.version != version.version
-        {
-            return Err(failure(
-                AppError::DependencyConflict,
-                Some(selected.version.version.clone()),
-            ));
+        let minimum = parent.is_some() && !version.is_loader();
+        let pinned = self.pinned.get(&key).copied();
+        if self.locked && pinned.is_none() {
+            return Err(failure(AppError::DependencyMissing, None));
+        }
+        if let Some(selected) = self.selected.get(&key).map(|p| &p.version).or(pinned) {
+            if selected.version != version.version && !(minimum && selected.satisfies(&version)) {
+                return Err(failure(
+                    AppError::DependencyConflict,
+                    Some(selected.version.clone()),
+                ));
+            }
+            version = selected.clone();
         }
         if self.visiting.contains(&key) {
             return Err(failure(AppError::DependencyCycle, None));
@@ -334,40 +384,52 @@ impl<F: FnMut(&PackageRef) -> Result<Metadata, AppError>> Resolver<'_, F> {
             return Ok(());
         }
         let installed = self.installed.get(&key);
-        if let Some(installed) = installed
-            && installed.version.version != version.version
-        {
-            return Err(failure(
-                AppError::DependencyConflict,
-                Some(installed.version.version.clone()),
-            ));
-        }
         if parent.is_some() && installed.is_some_and(|package| !package.enabled) {
             return Err(failure(AppError::DependencyDisabled, None));
         }
         if self.selected.len() >= MAX_PACKAGES {
             return Err(failure(AppError::DependencyLimit, None));
         }
+        let mut request: PackageRef = version.clone().into();
+        if minimum && pinned.is_none() {
+            request.version = None;
+        }
+        let fetched;
         let detail = match detail {
             Some(detail) => detail,
-            None => (self.lookup)(&version.clone().into()).map_err(|code| {
-                let code = if code == AppError::CatalogNotFound {
-                    AppError::DependencyMissing
-                } else {
-                    code
-                };
-                failure(code, None)
-            })?,
+            None => {
+                fetched = (self.lookup)(&request).map_err(|code| {
+                    let code = if code == AppError::CatalogNotFound {
+                        AppError::DependencyMissing
+                    } else {
+                        code
+                    };
+                    failure(code, None)
+                })?;
+                &fetched
+            }
         };
-        let canonical = detail.version;
-        if !canonical.valid() || canonical.key() != key || canonical.version != version.version {
+        let canonical = &detail.version;
+        if !canonical.valid()
+            || canonical.key() != key
+            || request
+                .version
+                .as_ref()
+                .is_some_and(|exact| exact != &canonical.version)
+        {
             return Err(failure(AppError::CatalogInvalidResponse, None));
+        }
+        if minimum && !canonical.satisfies(&version) {
+            return Err(failure(
+                AppError::DependencyConflict,
+                Some(canonical.version.clone()),
+            ));
         }
         self.selected.insert(
             key.clone(),
             PlanPackage {
                 version: canonical.clone(),
-                installed: installed.is_some(),
+                installed: installed.is_some_and(|item| item.version.version == canonical.version),
                 enabled: installed.is_none_or(|package| package.enabled),
                 size: detail.size,
                 required_by: required_by.into_iter().collect(),
@@ -389,7 +451,7 @@ impl<F: FnMut(&PackageRef) -> Result<Metadata, AppError>> Resolver<'_, F> {
                     selected_version: None,
                 });
             }
-            self.visit(child, Some(&canonical), None)?;
+            self.visit(child, Some(canonical), None)?;
         }
         self.visiting.remove(&key);
         self.order.push(key);

@@ -48,7 +48,7 @@ fn lookup(package: &PackageRef) -> Version {
     Version {
         namespace: package.namespace.clone(),
         name: package.name.clone(),
-        version: package.version.clone().unwrap(),
+        version: package.version.clone().unwrap_or_else(|| "1.0.0".into()),
     }
 }
 
@@ -87,6 +87,86 @@ fn deduplicates_transitive_dependencies_and_records_each_requester() {
         BTreeSet::from(["Fixture-Shared-1.0.0".into()])
     );
     assert_eq!(plan.download_bytes, 50);
+}
+
+#[test]
+fn mixed_minimums_share_one_version_in_either_order() {
+    for minimums in [["1.9.0", "1.12.0"], ["1.12.0", "1.9.0"]] {
+        for installed in [None, Some("1.9.0"), Some("1.13.0")] {
+            let mut runtime = RuntimeState::default();
+            if let Some(number) = installed {
+                runtime.packages.push(transaction::InstalledPackage {
+                    version: version("Shared", number),
+                    direct: true,
+                    enabled: true,
+                    sha256: String::new(),
+                    declared_dependencies: vec![],
+                    files: vec![],
+                });
+            }
+            let root = metadata(
+                version("Root", "1.0.0"),
+                vec![version("First", "1.0.0"), version("Second", "1.0.0")],
+            );
+            let plan = resolve::plan(Uuid::new_v4(), runtime, root, |request| {
+                let mut selected = lookup(request);
+                let children = match request.name.as_str() {
+                    "First" => vec![version("Shared", minimums[0])],
+                    "Second" => vec![version("Shared", minimums[1])],
+                    "Shared" => {
+                        selected.version =
+                            request.version.clone().unwrap_or_else(|| "1.12.0".into());
+                        vec![version("Leaf", "1.0.0")]
+                    }
+                    _ => vec![],
+                };
+                Ok(metadata(selected, children))
+            })
+            .unwrap();
+            let shared: Vec<_> = plan
+                .packages
+                .iter()
+                .filter(|package| package.version.name == "Shared")
+                .collect();
+            assert_eq!(shared.len(), 1);
+            let reused = installed == Some("1.13.0");
+            assert_eq!(shared[0].installed, reused);
+            assert_eq!(
+                shared[0].version.version,
+                if reused { "1.13.0" } else { "1.12.0" }
+            );
+            assert_eq!(shared[0].required_by.len(), 2);
+            assert!(
+                plan.packages
+                    .iter()
+                    .any(|package| package.version.name == "Leaf")
+            );
+        }
+    }
+}
+
+#[test]
+fn locked_profile_uses_the_exact_version_when_it_meets_the_minimum() {
+    for (number, compatible) in [("1.12.0", true), ("1.8.0", false)] {
+        let root = version("A", "2.0.0");
+        let shared = version("Shared", number);
+        let expected = [(root.key(), (root, true)), (shared.key(), (shared, true))].into();
+        let result = resolve::locked_packages(&expected, |request| {
+            let selected = lookup(request);
+            let children = if selected.name == "A" {
+                vec![version("Shared", "1.9.0")]
+            } else {
+                assert_eq!(request.version.as_deref(), Some(number));
+                vec![]
+            };
+            Ok(metadata(selected, children))
+        });
+        if compatible {
+            assert_eq!(result.unwrap()[0].version.version, number);
+        } else {
+            assert_eq!(result.unwrap_err().code, AppError::DependencyConflict);
+        }
+    }
 }
 
 #[test]
@@ -130,6 +210,42 @@ fn live_plan(store: &Store, catalog: &Catalog, id: Uuid, link: &str) -> Resolved
 }
 
 #[test]
+#[ignore = "downloads the real Lategame Upgrades package and its dependencies"]
+fn live_installs_lategame_upgrades() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::new(data.path().to_owned());
+    let catalog = Catalog::new(data.path().join("cache/catalog"));
+    let profile = store.create_profile("Lategame Upgrades").unwrap();
+    let plan = live_plan(
+        &store,
+        &catalog,
+        profile.id,
+        "https://thunderstore.io/c/lethal-company/p/malco/Lategame_Upgrades/v/3.14.3/",
+    );
+    for name in ["CSync", "Interactive_Terminal_API"] {
+        assert!(
+            plan.packages
+                .iter()
+                .any(|package| package.version.name == name)
+        );
+    }
+    store.apply_resolved(&plan, &task()).unwrap();
+    let runtime = store.runtime(profile.id);
+    let state = transaction::state(&runtime).unwrap();
+    let root = state
+        .packages
+        .iter()
+        .find(|item| item.version == plan.root)
+        .unwrap();
+    assert_eq!(root.declared_dependencies.len(), 6);
+    assert!(
+        root.files
+            .iter()
+            .any(|file| file.ends_with("MoreShipUpgrades.dll") && runtime.join(file).is_file())
+    );
+}
+
+#[test]
 #[ignore = "downloads real Thunderstore packages into a temporary profile"]
 fn live_transitive_install_and_recovery() {
     let data = tempfile::tempdir().unwrap();
@@ -142,8 +258,17 @@ fn live_transitive_install_and_recovery() {
         .iter()
         .map(|package| package.version.full_name())
         .collect();
-    assert!(resolved.contains("MonoDetour-MonoDetour-0.6.3"));
-    assert!(resolved.contains("MonoDetour-MonoDetour_BepInEx_5-0.6.3"));
+    for dependency in [
+        "MonoDetour-MonoDetour-0.6.3",
+        "MonoDetour-MonoDetour_BepInEx_5-0.6.3",
+    ] {
+        let minimum = Version::parse(dependency).unwrap();
+        assert!(
+            plan.packages
+                .iter()
+                .any(|package| package.version.satisfies(&minimum))
+        );
+    }
     assert_eq!(plan.packages.len(), resolved.len());
     store.apply_resolved(&plan, &task()).unwrap();
     assert!(store.profile(profile.id).unwrap().installed);
@@ -196,6 +321,35 @@ fn live_transitive_install_and_recovery() {
     store.apply_resolved(&plan, &context).unwrap();
     assert_eq!(download_events.load(Ordering::Relaxed), 0);
     assert!(store.profile(second.id).unwrap().installed);
+}
+
+#[test]
+#[ignore = "downloads real Thunderstore packages into temporary profiles"]
+fn live_installs_and_reuses_large_package() {
+    let link = "https://thunderstore.io/c/lethal-company/p/FlipMods/TooManyEmotes/v/2.3.17/";
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::new(data.path().to_owned());
+    let catalog = Catalog::new(data.path().join("cache/catalog"));
+    for name in ["Fresh install", "Cached install"] {
+        let profile = store.create_profile(name).unwrap();
+        let plan = live_plan(&store, &catalog, profile.id, link);
+        let mut context = task();
+        if name == "Cached install" {
+            context.emit = Box::new(|progress| {
+                assert!(!matches!(progress.stage, Stage::Downloading));
+            });
+        }
+        store.apply_resolved(&plan, &context).unwrap();
+        let runtime = store.runtime(profile.id);
+        let state = transaction::state(&runtime).unwrap();
+        assert!(state.packages.iter().any(|package| {
+            package.version.full_name() == "FlipMods-TooManyEmotes-2.3.17"
+                && package.direct
+                && package.files.iter().any(|file| {
+                    file.ends_with("/TooManyEmotes.dll") && runtime.join(file).is_file()
+                })
+        }));
+    }
 }
 
 #[test]

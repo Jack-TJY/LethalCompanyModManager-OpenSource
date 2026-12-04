@@ -12,7 +12,7 @@ pub use cache::{CatalogValue, Source};
 pub use model::{Category, Dependency, Detail, PackageRef, PackageSummary, Page, Search, Sort};
 
 use cache::{Cache, MAX_BYTES};
-use model::{RemoteDetail, RemoteFilters, RemotePage, RemoteVersion};
+use model::{RemoteDetail, RemoteFilters, RemotePage, RemoteVersion, VersionDependencies};
 
 const SITE: &str = "https://thunderstore.io";
 const API: &str = "https://thunderstore.io/api/cyberstorm";
@@ -89,7 +89,7 @@ impl Catalog {
             "/listing/{COMMUNITY}/{}/{}/{suffix}",
             package.namespace, package.name
         ))?;
-        let response = self.load::<RemoteDetail>(&url, refresh)?;
+        let mut response = self.load::<RemoteDetail>(&url, refresh)?;
         let remote = &response.data;
         let prefix = format!("{}-{}-", remote.namespace, remote.name);
         let version = remote
@@ -110,6 +110,21 @@ impl Catalog {
         }
 
         let version = version.to_owned();
+        if remote.dependency_count != remote.dependencies.len() {
+            let url = Url::parse(&format!(
+                "{SITE}/api/experimental/package/{}/{}/{version}/",
+                package.namespace, package.name
+            ))
+            .map_err(|_| AppError::CatalogInvalidQuery)?;
+            let full = self.load::<VersionDependencies>(&url, refresh)?;
+            response.data.dependencies = complete_dependencies(remote, &full.data)?;
+            response.fetched_at = response.fetched_at.min(full.fetched_at);
+            response.source = match (response.source, full.source) {
+                (Source::StaleCache, _) | (_, Source::StaleCache) => Source::StaleCache,
+                (Source::Network, _) | (_, Source::Network) => Source::Network,
+                _ => Source::Cache,
+            };
+        }
         Ok(response.map(|data| {
             let download_url = format!(
                 "{SITE}/package/download/{}/{}/{version}/",
@@ -231,6 +246,49 @@ fn api_url(path: &str) -> Result<Url, AppError> {
     Url::parse(&format!("{API}{path}")).map_err(|_| AppError::CatalogInvalidQuery)
 }
 
+fn complete_dependencies(
+    listing: &RemoteDetail,
+    full: &VersionDependencies,
+) -> Result<Vec<Dependency>, AppError> {
+    let invalid = AppError::CatalogInvalidResponse;
+    if full.full_name != listing.full_version_name
+        || full.dependencies.len() != listing.dependency_count
+    {
+        return Err(invalid);
+    }
+    let mut preview: std::collections::HashMap<_, _> = listing
+        .dependencies
+        .iter()
+        .map(|dep| {
+            (
+                format!("{}-{}-{}", dep.namespace, dep.name, dep.version_number)
+                    .to_ascii_lowercase(),
+                dep.is_unavailable,
+            )
+        })
+        .collect();
+    let mut dependencies = Vec::with_capacity(full.dependencies.len());
+    for declared in &full.dependencies {
+        let (package, version) = declared.rsplit_once('-').ok_or(invalid)?;
+        let (namespace, name) = package.split_once('-').ok_or(invalid)?;
+        if !identifier(namespace) || !identifier(name) || version_key(version).is_none() {
+            return Err(invalid);
+        }
+        dependencies.push(Dependency {
+            namespace: namespace.to_owned(),
+            name: name.to_owned(),
+            version_number: version.to_owned(),
+            is_unavailable: preview
+                .remove(&declared.to_ascii_lowercase())
+                .unwrap_or(false),
+        });
+    }
+    if !preview.is_empty() {
+        return Err(invalid);
+    }
+    Ok(dependencies)
+}
+
 fn validate(package: &PackageRef) -> Result<(), AppError> {
     if !identifier(&package.namespace)
         || !identifier(&package.name)
@@ -315,6 +373,68 @@ mod tests {
     const CURRENT: &str = "https://thunderstore.io/c/lethal-company/p/notnotnotswipez/MoreCompany/";
     const HISTORICAL: &str =
         "https://thunderstore.io/c/lethal-company/p/notnotnotswipez/MoreCompany/v/1.13.0/";
+
+    #[test]
+    fn completes_truncated_listing_from_the_selected_versions_cached_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::new(temp.path().into());
+        let package = parse_link("https://thunderstore.io/package/Fixture/Root/v/1.0.0/").unwrap();
+        let listing = serde_json::json!({
+            "community_identifier": COMMUNITY, "namespace": "Fixture", "name": "Root",
+            "description": "", "latest_version_number": "2.0.0", "full_version_name": "Fixture-Root-1.0.0",
+            "download_count": 0, "size": 10, "categories": [], "is_deprecated": false,
+            "dependency_count": 2, "dependencies": [{
+                "namespace": "Fixture", "name": "First", "version_number": "1.0.0", "is_unavailable": true
+            }]
+        });
+        let _: CatalogValue<RemoteDetail> = catalog
+            .cache
+            .get(
+                &format!("{API}/listing/{COMMUNITY}/Fixture/Root/v/1.0.0/"),
+                false,
+                || Ok(listing.to_string().into_bytes()),
+            )
+            .unwrap();
+        let full_url = format!("{SITE}/api/experimental/package/Fixture/Root/1.0.0/");
+        for (identity, names, valid) in [
+            (
+                "Fixture-Root-1.0.0",
+                ["Fixture-Second-1.2.0", "Fixture-First-1.0.0"],
+                true,
+            ),
+            (
+                "Fixture-Root-2.0.0",
+                ["Fixture-Second-1.2.0", "Fixture-First-1.0.0"],
+                false,
+            ),
+            (
+                "Fixture-Root-1.0.0",
+                ["Fixture-Second-1.2.0", "Fixture-Third-1.0.0"],
+                false,
+            ),
+        ] {
+            let _: CatalogValue<VersionDependencies> = catalog
+                .cache
+                .get(&full_url, true, || {
+                    Ok(
+                        serde_json::json!({"full_name": identity, "dependencies": names})
+                            .to_string()
+                            .into_bytes(),
+                    )
+                })
+                .unwrap();
+            let result = catalog.detail(&package, false);
+            if valid {
+                let detail = result.unwrap();
+                assert!(matches!(detail.source, Source::Cache));
+                assert_eq!(detail.data.dependencies.len(), 2);
+                assert_eq!(detail.data.dependencies[0].name, "Second");
+                assert!(detail.data.dependencies[1].is_unavailable);
+            } else {
+                assert!(matches!(result, Err(AppError::CatalogInvalidResponse)));
+            }
+        }
+    }
 
     #[test]
     fn accepts_current_and_versioned_links() {

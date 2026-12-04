@@ -48,6 +48,7 @@ const messages = {
   PACKAGE_FILE_CONFLICT: "软件包的目标文件与配置中的现有文件冲突。",
   INSTALL_RECOVERY_PENDING: "配置安装中断，当前无法完成自动恢复。",
   PACKAGE_DOWNLOAD_FAILED: "无法从 Thunderstore 下载，请检查网络后重试。",
+  PACKAGE_DOWNLOAD_TOO_LARGE: "模组压缩包超过管理器的下载大小上限。",
   PACKAGE_INVALID: "下载包的校验值、清单或目录不符合预期。",
   CANCELLED: "操作已取消。",
   GAME_ALREADY_RUNNING: "《致命公司》正在运行，请先退出游戏。",

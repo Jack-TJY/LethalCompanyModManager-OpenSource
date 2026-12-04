@@ -23,7 +23,13 @@
 
 需要 Windows x64、Node.js 22.13 或更新版本、pnpm 11.15.0、Rust stable（MSVC）、Visual Studio C++ 桌面开发工具和 WebView2 Runtime。便携打包还需要 PowerShell 7.3+ 与 `cargo-about`。
 
-在仓库根目录安装依赖、运行检查并启动开发版。
+在仓库根目录运行以下脚本可安装前端依赖并构建 Windows x64 发布版 EXE。脚本需要 PowerShell 7.3+，完成后会显示生成文件的位置。
+
+```powershell
+pwsh -NoProfile -File .\build.ps1
+```
+
+开发时可运行以下命令安装依赖、检查代码并启动开发版。
 
 ```powershell
 pnpm install --frozen-lockfile
