@@ -146,6 +146,74 @@ fn mixed_minimums_share_one_version_in_either_order() {
 }
 
 #[test]
+fn reconsiders_missing_children_when_another_branch_requires_a_newer_version() {
+    for required_by in [
+        vec!["First", "Second"],
+        vec!["Second", "First"],
+        vec!["First"],
+    ] {
+        let installed = |name, dependencies| transaction::InstalledPackage {
+            version: version(name, "1.0.0"),
+            direct: false,
+            enabled: true,
+            sha256: String::new(),
+            declared_dependencies: dependencies,
+            files: vec![],
+        };
+        let runtime = RuntimeState {
+            packages: vec![
+                installed("Shared", vec!["Fixture-Retired-1.0.0".into()]),
+                installed("Retired", vec![]),
+            ],
+            ..Default::default()
+        };
+        let root = metadata(
+            version("Root", "1.0.0"),
+            required_by
+                .iter()
+                .map(|name| version(name, "1.0.0"))
+                .collect(),
+        );
+        let result = resolve::plan(Uuid::new_v4(), runtime, root, |request| {
+            let mut selected = lookup(request);
+            let children = match request.name.as_str() {
+                "First" => vec![version("Shared", "1.0.0")],
+                "Second" => vec![version("Shared", "2.0.0")],
+                "Shared" if request.version.is_some() => vec![version("Retired", "1.0.0")],
+                "Shared" => {
+                    selected.version = "2.0.0".into();
+                    vec![]
+                }
+                "Retired" => return Err(AppError::CatalogNotFound),
+                _ => vec![],
+            };
+            Ok(metadata(selected, children))
+        });
+        if required_by.len() == 1 {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, AppError::DependencyMissing);
+            assert_eq!(error.package.as_deref(), Some("Fixture-Retired-1.0.0"));
+            assert_eq!(error.required_by.as_deref(), Some("Fixture-Shared-1.0.0"));
+        } else {
+            let plan = result.unwrap();
+            let shared = plan
+                .packages
+                .iter()
+                .find(|item| item.version.name == "Shared")
+                .unwrap();
+            assert_eq!(shared.version.version, "2.0.0");
+            assert_eq!(shared.required_by.len(), 2);
+            assert!(
+                !plan
+                    .packages
+                    .iter()
+                    .any(|item| item.version.name == "Retired")
+            );
+        }
+    }
+}
+
+#[test]
 fn locked_profile_uses_the_exact_version_when_it_meets_the_minimum() {
     for (number, compatible) in [("1.12.0", true), ("1.8.0", false)] {
         let root = version("A", "2.0.0");
