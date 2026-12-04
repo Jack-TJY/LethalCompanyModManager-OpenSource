@@ -223,17 +223,24 @@ pub(super) fn plan(
             visiting: BTreeSet::new(),
             order: Vec::new(),
             loader_substitutions: BTreeSet::new(),
+            dependency_errors: Vec::new(),
         };
-        if let Err(error) = resolver.visit(root_version.clone(), None, Some(&root)) {
-            if error.code == AppError::DependencyConflict
-                && let Some(required) = error.package.as_deref().and_then(Version::parse)
-                && required.key() != root_key
-                && resolver.pinned.contains_key(&required.key())
-                && upgrades.insert(required.key())
-            {
-                continue;
+        let result = resolver.visit(root_version.clone(), None, Some(&root));
+        // An error below a reused version can disappear when a later requirement upgrades it.
+        let upgrade = resolver.dependency_errors.iter().find_map(|error| {
+            if error.code != AppError::DependencyConflict {
+                return None;
             }
-            return Err(error);
+            let key = Version::parse(error.package.as_deref()?)?.key();
+            (key != root_key && resolver.pinned.contains_key(&key)).then_some(key)
+        });
+        if let Some(key) = upgrade {
+            upgrades.insert(key);
+            continue;
+        }
+        result?;
+        if !resolver.dependency_errors.is_empty() {
+            return Err(resolver.dependency_errors.remove(0));
         }
         if !root_version.is_loader() {
             resolver.visit(Version::loader(), Some(&root_version), None)?;
@@ -280,6 +287,7 @@ struct Resolver<'a, F> {
     visiting: BTreeSet<String>,
     order: Vec<String>,
     loader_substitutions: BTreeSet<String>,
+    dependency_errors: Vec<PlanError>,
 }
 
 pub(super) fn locked_packages(
@@ -298,6 +306,7 @@ pub(super) fn locked_packages(
         visiting: BTreeSet::new(),
         order: Vec::new(),
         loader_substitutions: BTreeSet::new(),
+        dependency_errors: Vec::new(),
     };
     for (version, _) in expected.values() {
         resolver.visit(version.clone(), None, None)?;
@@ -443,15 +452,25 @@ impl<F: FnMut(&PackageRef) -> Result<Metadata, AppError>> Resolver<'_, F> {
         self.visiting.insert(key.clone());
         for dependency in &detail.dependencies {
             let child = Version::from(dependency);
-            if dependency.is_unavailable {
-                return Err(PlanError {
+            let result = if dependency.is_unavailable {
+                Err(PlanError {
                     code: AppError::DependencyMissing,
                     package: Some(child.full_name()),
                     required_by: Some(canonical.full_name()),
                     selected_version: None,
-                });
+                })
+            } else {
+                self.visit(child, Some(canonical), None)
+            };
+            if let Err(error) = result {
+                if self.locked
+                    || error.code == AppError::DependencyLimit
+                    || !self.pinned.values().any(|version| !version.is_loader())
+                {
+                    return Err(error);
+                }
+                self.dependency_errors.push(error);
             }
-            self.visit(child, Some(canonical), None)?;
         }
         self.visiting.remove(&key);
         self.order.push(key);
