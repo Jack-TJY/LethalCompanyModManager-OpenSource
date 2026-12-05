@@ -66,7 +66,7 @@ const game = ref<SteamGame | null>(null);
 const operation = ref<"detect" | "directory" | "vanilla" | null>("detect");
 const gameError = ref("");
 const localImportOpen = ref(false);
-const shareOpen = ref(false);
+const shareMode = ref<"export" | "import" | null>(null);
 const shareDrop = ref<string>();
 let shareDropUnlisten: UnlistenFn | undefined;
 let disposed = false;
@@ -105,22 +105,22 @@ function openLocalImport() {
   localImportOpen.value = true;
 }
 
-function openShareDialog() {
+function openShareDialog(mode: "export" | "import") {
   shareDrop.value = undefined;
-  shareOpen.value = true;
+  shareMode.value = mode;
 }
 
 function importSharedProfile(revision: string, name: string) {
   if (busy.value || launchBusy.value) return;
   const destination = crypto.randomUUID();
-  shareOpen.value = false;
+  shareMode.value = null;
   void run(
     "shareImport",
     "导入配置清单",
     () => applyShare(revision, destination, name),
     {
       destination,
-      retry: openShareDialog,
+      retry: () => openShareDialog("import"),
     },
   );
 }
@@ -254,7 +254,7 @@ onMounted(() => {
   void detect();
   void listen<string>("share-file-dropped", ({ payload }) => {
     shareDrop.value = payload;
-    shareOpen.value = true;
+    shareMode.value = "import";
   })
     .then((unlisten) => {
       if (disposed) unlisten();
@@ -321,7 +321,8 @@ onUnmounted(() => {
               )
             "
             @local-import="openLocalImport"
-            @share="openShareDialog"
+            @import-profile="openShareDialog('import')"
+            @export-profile="openShareDialog('export')"
             @vanilla="vanilla"
             @modded="modded"
             @browse="navigate('catalog')"
@@ -330,7 +331,7 @@ onUnmounted(() => {
         <div
           v-if="visitedCatalog"
           v-show="active === 'catalog'"
-          class="page-scroll"
+          class="page-scroll catalog-viewport"
         >
           <CatalogPanel
             :can-install="ready && !busy && !launchBusy"
@@ -449,12 +450,13 @@ onUnmounted(() => {
     @dismiss="localImportOpen = false"
   />
   <ShareDialog
-    v-if="shareOpen"
-    :key="shareDrop"
+    v-if="shareMode"
+    :key="shareDrop ?? shareMode"
+    :mode="shareMode"
     :dropped="shareDrop"
     :profile="profile"
     :busy="busy || launchBusy"
-    @dismiss="shareOpen = false"
+    @dismiss="shareMode = null"
     @import="importSharedProfile"
   />
 </template>

@@ -222,6 +222,9 @@ input:disabled {
   min-width: 0;
   overflow: auto;
 }
+.catalog-viewport {
+  overflow: hidden;
+}
 .page {
   width: min(100%, 1100px);
   margin-inline: auto;

@@ -32,10 +32,18 @@ fn archive_preserves_layout_and_fails_without_overwriting_existing_files() {
     let manifest = Manifest::new(Some(Version::loader().version));
     let index = attachment(relative);
     let mut file = tempfile::NamedTempFile::new().unwrap();
-    write_archive(source.path(), &manifest, &index, file.as_file_mut()).unwrap();
+    write_archive(
+        source.path(),
+        &manifest,
+        &index,
+        "周末配置",
+        file.as_file_mut(),
+    )
+    .unwrap();
     let (imported, snapshot) = read_archive(file.reopen().unwrap()).unwrap();
     fs::write(file.path(), "replaced after preview").unwrap();
     assert_eq!(imported, manifest);
+    assert_eq!(snapshot.profile_name.as_deref(), Some("周末配置"));
 
     let cancelled = task();
     assert!(cancelled.control.request_cancel());
@@ -110,7 +118,14 @@ fn uses_verified_zip_dependencies_when_catalog_omits_them() {
     };
     let runtime = tempfile::tempdir().unwrap();
     let mut file = tempfile::NamedTempFile::new().unwrap();
-    write_archive(runtime.path(), &manifest, &index, file.as_file_mut()).unwrap();
+    write_archive(
+        runtime.path(),
+        &manifest,
+        &index,
+        "test",
+        file.as_file_mut(),
+    )
+    .unwrap();
     let (manifest, bundle) = read_archive(file.reopen().unwrap()).unwrap();
     let plan = prepare_bundle(manifest, Some(bundle), |request| {
         Ok(Metadata {
@@ -131,4 +146,56 @@ fn uses_verified_zip_dependencies_when_catalog_omits_them() {
         plan.dependency_warnings.len(),
         signature.dependencies.len() - 1
     );
+}
+
+#[test]
+fn export_uses_the_current_profile_name_and_import_keeps_an_override() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::new(data.path().to_owned());
+    let catalog = Catalog::new(data.path().join("catalog"));
+    let profile = store.create_profile("原名").unwrap();
+    store.rename_profile(profile.id, " test ").unwrap();
+    assert_eq!(
+        store.rename_profile(profile.id, "\n "),
+        Err(AppError::InvalidProfileName)
+    );
+    assert_eq!(store.profile_name(profile.id).unwrap(), "test");
+    let archive = data.path().join("改过文件名.lcmm");
+    store
+        .export_shared_archive(profile.id, &[], &archive)
+        .unwrap();
+    let plan = store.preview_shared_file(&archive, &catalog).unwrap();
+    assert_eq!(
+        serde_json::to_value(&plan).unwrap()["suggestedName"],
+        "test"
+    );
+    let target = Uuid::new_v4();
+    store
+        .import_shared(&plan, target, "接收方名称", &task())
+        .unwrap();
+    assert_eq!(store.profile_name(target).unwrap(), "接收方名称");
+    assert_eq!(store.profile_name(profile.id).unwrap(), "test");
+}
+
+#[test]
+fn legacy_archives_and_invalid_name_comments_leave_the_default_to_the_caller() {
+    let manifest = Manifest::new(None);
+    let index = Index {
+        schema: 1,
+        mods: Vec::new(),
+        recognized: Vec::new(),
+    };
+    for comment in ["", "Other ZIP comment", "LCMM profile name: not\nvalid"] {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.set_comment(comment).unwrap();
+        let options = SimpleFileOptions::default();
+        zip.start_file(MANIFEST, options).unwrap();
+        zip.write_all(&manifest.encode().unwrap()).unwrap();
+        zip.start_file(INDEX, options).unwrap();
+        zip.write_all(&serde_json::to_vec(&index).unwrap()).unwrap();
+        let (imported, snapshot) =
+            read_archive(zip.finish().unwrap().into_inner().as_slice()).unwrap();
+        assert_eq!(imported, manifest);
+        assert_eq!(snapshot.profile_name, None);
+    }
 }

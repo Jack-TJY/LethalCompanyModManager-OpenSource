@@ -55,6 +55,7 @@ fn main() -> ExitCode {
             window::window_start_drag,
             prototype::game_launch,
             prototype::profile_create,
+            prototype::profile_rename,
             prototype::profile_list,
             prototype::profile_log,
             prototype::profile_copy,

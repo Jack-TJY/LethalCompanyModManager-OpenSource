@@ -28,6 +28,7 @@ pub struct SharedExport {
 #[serde(rename_all = "camelCase")]
 pub struct SharedImportPlan {
     pub revision: Uuid,
+    suggested_name: Option<String>,
     manifest: Manifest,
     download_bytes: u64,
     bundled: Vec<String>,
@@ -397,6 +398,7 @@ fn prepare_bundle(
         .ok_or(AppError::ShareTooLarge)?;
     Ok(SharedImportPlan {
         revision: Uuid::new_v4(),
+        suggested_name: bundle.as_ref().and_then(|item| item.profile_name.clone()),
         bundled: bundle
             .as_ref()
             .map_or_else(Vec::new, |item| item.index.names()),

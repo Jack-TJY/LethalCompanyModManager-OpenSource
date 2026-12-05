@@ -78,6 +78,7 @@ export interface ShareManifest {
 
 export interface ShareImportPlan {
   revision: string;
+  suggestedName: string | null;
   manifest: ShareManifest;
   downloadBytes: number;
   bundled: string[];
@@ -161,6 +162,8 @@ export const countLegacyProfiles = () =>
 export const migrateLegacyProfiles = () => invoke<string>("profile_migrate");
 export const createProfile = (name: string) =>
   invoke<Profile>("profile_create", { name });
+export const renameProfile = (profileId: string, name: string) =>
+  invoke<void>("profile_rename", { profileId, name });
 export const copyProfile = (
   profileId: string,
   destinationId: string,
