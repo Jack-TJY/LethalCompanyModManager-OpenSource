@@ -314,6 +314,32 @@ fn live_installs_lategame_upgrades() {
 }
 
 #[test]
+#[ignore = "downloads the translation pack and its dependencies into a temporary profile"]
+fn live_installs_chinese_localized_translation() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::new(data.path().to_owned());
+    let catalog = Catalog::new(data.path().join("cache/catalog"));
+    let profile = store.create_profile("Translation").unwrap();
+    let plan = live_plan(
+        &store,
+        &catalog,
+        profile.id,
+        "https://thunderstore.io/c/lethal-company/p/CoolLKK_Group/Chinese_Localized_Translation/v/0.1.2/",
+    );
+    store.apply_resolved(&plan, &task()).unwrap();
+    let runtime = store.runtime(profile.id);
+    for language in ["zh-Hans", "zh-Hant"] {
+        assert!(
+            runtime
+                .join(format!(
+                    "BepInEx/config/translations/{language}/Normal-Translate.cfg"
+                ))
+                .is_file()
+        );
+    }
+}
+
+#[test]
 #[ignore = "downloads real Thunderstore packages into a temporary profile"]
 fn live_transitive_install_and_recovery() {
     let data = tempfile::tempdir().unwrap();
