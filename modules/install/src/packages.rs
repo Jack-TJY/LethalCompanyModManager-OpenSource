@@ -13,7 +13,7 @@ use uuid::Uuid;
 use zip::ZipArchive;
 
 use crate::{
-    PLUGIN, PRELOADER, Profile,
+    PLUGIN, PRELOADER, Profile, deployment, profile_delete,
     resolve::{PlanPackage, Version},
     write_json,
 };
@@ -24,6 +24,7 @@ pub const PROXY_SOURCE: &str = "bootstrap/winhttp.dll";
 const MAX_DOWNLOAD: u64 = 500 * 1024 * 1024;
 const MAX_EXTRACTED: u64 = MAX_DOWNLOAD;
 const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
+const PENDING_PACKAGE_PREFIX: &str = "pending-package-";
 const BAD: AppError = AppError::PackageInvalid;
 const IO: AppError = AppError::DataUnavailable;
 
@@ -226,7 +227,7 @@ pub(super) fn stage_package_checked(
     }
 
     let mut pending = tempfile::Builder::new()
-        .prefix("pending-package-")
+        .prefix(PENDING_PACKAGE_PREFIX)
         .tempfile_in(cache)
         .map_err(|_| IO)?;
     let digest = download(client, version, pending.as_file_mut(), task)?;
@@ -287,12 +288,49 @@ fn archive_digest(path: &Path, task: &TaskCtx) -> Result<Option<String>, AppErro
     }
 }
 
+pub(super) fn recover_pending_downloads(data_root: &Path) {
+    let cache = data_root.join("cache");
+    let packages = cache.join("packages");
+    if [&cache, &packages]
+        .into_iter()
+        .any(|directory| profile_delete::require_directory(directory, IO).is_err())
+    {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(packages) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        // A file may still be open outside the manager. Retry on the next recovery or cache prune.
+        let _ = remove_pending_download(&entry);
+    }
+}
+
+fn remove_pending_download(entry: &fs::DirEntry) -> io::Result<bool> {
+    if !entry
+        .file_name()
+        .to_str()
+        .is_some_and(|name| name.starts_with(PENDING_PACKAGE_PREFIX))
+    {
+        return Ok(false);
+    }
+    let metadata = entry.metadata()?;
+    if !metadata.is_file() || deployment::is_reparse(&metadata) {
+        return Ok(false);
+    }
+    fs::remove_file(entry.path())?;
+    Ok(true)
+}
+
 pub(super) fn prune_cache(cache: &Path, keep: Option<&Path>) -> Result<(), AppError> {
     fs::create_dir_all(cache).map_err(|_| IO)?;
     let mut entries = Vec::new();
     let mut total = 0u64;
     for entry in fs::read_dir(cache).map_err(|_| IO)? {
         let entry = entry.map_err(|_| IO)?;
+        if remove_pending_download(&entry).map_err(|_| IO)? {
+            continue;
+        }
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
             continue;
@@ -300,9 +338,7 @@ pub(super) fn prune_cache(cache: &Path, keep: Option<&Path>) -> Result<(), AppEr
         if !entry.file_type().map_err(|_| IO)?.is_file() {
             continue;
         }
-        if name.starts_with("pending-package-") {
-            fs::remove_file(entry.path()).map_err(|_| IO)?;
-        } else if name
+        if name
             .strip_suffix(".zip")
             .and_then(|name| name.split_once('-'))
             .is_some_and(|(key, digest)| valid_digest(key) && valid_digest(digest))
