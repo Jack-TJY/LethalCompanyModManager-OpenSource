@@ -37,8 +37,11 @@ const activeSearch = ref<Omit<Search, "page" | "refresh">>({
   sort: "most-downloaded",
 });
 const page = ref<CatalogValue<Page> | null>(null);
-const loading = ref(false);
-const searchError = ref("");
+const pendingPage = ref<number | null>(null);
+const loading = computed(() => pendingPage.value !== null);
+const failedPage = ref<{ number: number; message: string } | null>(null);
+const pageInput = ref("1");
+const pageInputError = ref("");
 
 const detail = ref<CatalogValue<Detail> | null>(null);
 const detailLoading = ref(false);
@@ -71,19 +74,53 @@ async function loadCategories(refresh = false) {
 }
 
 async function loadPage(number: number, refresh = false) {
-  loading.value = true;
-  searchError.value = "";
+  if (loading.value) return;
+  pendingPage.value = number;
+  failedPage.value = null;
+  pageInputError.value = "";
+  pageInput.value = String(page.value?.data.page ?? 1);
   try {
-    page.value = await searchCatalog({
+    const result = await searchCatalog({
       ...activeSearch.value,
       page: number,
       refresh,
     });
+    if (number > 1 && !result.data.results.length) {
+      failedPage.value = { number, message: `当前目录没有第 ${number} 页。` };
+      return;
+    }
+    page.value = result;
+    pageInput.value = String(result.data.page);
   } catch (error) {
-    searchError.value = catalogErrorMessage(error);
+    failedPage.value = { number, message: catalogErrorMessage(error) };
   } finally {
-    loading.value = false;
+    pendingPage.value = null;
   }
+}
+
+function jumpToPage() {
+  const current = page.value?.data;
+  if (!current || loading.value) return;
+  // Thunderstore returns a full page whenever there is a next page.
+  const lastPage = current.hasNext
+    ? Math.ceil(current.count / current.results.length)
+    : current.page;
+  const input = pageInput.value.trim();
+  const number = Number(input);
+  if (
+    !/^\d+$/.test(input) ||
+    number < 1 ||
+    number > Math.min(lastPage, 0xffff_ffff)
+  ) {
+    pageInputError.value = `请输入 1 到 ${lastPage} 之间的整数页码。`;
+    return;
+  }
+  if (number === current.page) {
+    pageInput.value = String(current.page);
+    pageInputError.value = "";
+    return;
+  }
+  void loadPage(number);
 }
 
 function submitSearch() {
@@ -248,13 +285,13 @@ onMounted(() => {
       :class="{ split: detail || detailLoading || detailError }"
     >
       <section class="result-area" aria-label="搜索结果" :aria-busy="loading">
-        <p v-if="loading" class="catalog-status muted" role="status">
+        <p
+          v-if="loading && (!page || pendingPage === page.data.page)"
+          class="catalog-status muted"
+          role="status"
+        >
           正在加载目录…
         </p>
-        <div v-else-if="searchError" class="catalog-status search-failure">
-          <p class="error" role="status">{{ searchError }}</p>
-          <button type="button" @click="refreshPage">重试目录</button>
-        </div>
         <template v-if="page">
           <p
             v-if="cacheMessage(page)"
@@ -264,7 +301,7 @@ onMounted(() => {
             {{ cacheMessage(page) }}
           </p>
           <p
-            v-if="!loading && !searchError && page.data.results.length === 0"
+            v-if="!loading && !failedPage && page.data.results.length === 0"
             class="catalog-status"
             role="status"
           >
@@ -299,7 +336,11 @@ onMounted(() => {
                 </button>
               </li>
             </ul>
-            <div class="pagination" aria-label="目录分页">
+            <form
+              class="pagination"
+              aria-label="目录分页"
+              @submit.prevent="jumpToPage"
+            >
               <button
                 type="button"
                 :disabled="loading || page.data.page <= 1"
@@ -307,7 +348,22 @@ onMounted(() => {
               >
                 上一页
               </button>
-              <span>第 {{ page.data.page }} 页</span>
+              <label class="page-picker">
+                <span>第</span>
+                <input
+                  v-model="pageInput"
+                  inputmode="numeric"
+                  aria-label="页码"
+                  :aria-invalid="!!pageInputError"
+                  :aria-describedby="
+                    pageInputError ? 'catalog-page-error' : undefined
+                  "
+                  :readonly="loading"
+                  @input="pageInputError = ''"
+                />
+                <span>页</span>
+              </label>
+              <button type="submit" :disabled="loading">跳转</button>
               <button
                 type="button"
                 :disabled="loading || !page.data.hasNext"
@@ -315,9 +371,30 @@ onMounted(() => {
               >
                 下一页
               </button>
-            </div>
+            </form>
+            <p
+              v-if="pageInputError"
+              id="catalog-page-error"
+              class="catalog-status error pagination-status"
+              role="status"
+            >
+              {{ pageInputError }}
+            </p>
+            <p
+              v-if="pendingPage !== null && pendingPage !== page.data.page"
+              class="catalog-status muted pagination-status"
+              role="status"
+            >
+              正在加载第 {{ pendingPage }} 页…
+            </p>
           </template>
         </template>
+        <div v-if="failedPage" class="catalog-status search-failure">
+          <p class="error" role="status">{{ failedPage.message }}</p>
+          <button type="button" @click="loadPage(failedPage.number, true)">
+            重试第 {{ failedPage.number }} 页
+          </button>
+        </div>
       </section>
 
       <section
@@ -560,6 +637,19 @@ select {
   justify-content: center;
   margin-top: 0.8rem;
   font-size: 0.9rem;
+}
+.page-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.page-picker input {
+  width: 3.5rem;
+  padding-inline: 0.25rem;
+  text-align: center;
+}
+.pagination-status {
+  text-align: center;
 }
 @container (max-width: 650px) {
   .catalog-content.split {
