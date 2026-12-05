@@ -1,5 +1,5 @@
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -45,10 +45,7 @@ impl Prototype {
     }
 
     pub fn note_share_drop(&self, paths: &[PathBuf]) -> Option<Uuid> {
-        let mut archives = paths.iter().filter(|path| {
-            path.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("lcmm"))
-        });
+        let mut archives = paths.iter().filter(|path| is_share_archive(path));
         let path = archives.next()?;
         if archives.next().is_some() {
             return None;
@@ -275,6 +272,32 @@ pub async fn profile_share_export_preview(
     blocking(move || store.preview_shared_export(profile_id)).await
 }
 
+fn is_share_archive(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("lcmm"))
+}
+
+fn share_export_filename(store: &Store, profile_id: Uuid) -> Result<String, AppError> {
+    let name = store.profile_name(profile_id)?;
+    let sanitized = name.replace(
+        |character: char| {
+            character.is_control()
+                || matches!(
+                    character,
+                    '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+                )
+        },
+        "_",
+    );
+    let name = sanitized.trim_end_matches([' ', '.']);
+    let name = if name.is_empty() { "profile" } else { name };
+    let mut filename = format!("LCMM-{name}");
+    if !is_share_archive(Path::new(&filename)) {
+        filename.push_str(".lcmm");
+    }
+    Ok(filename)
+}
+
 #[tauri::command]
 pub async fn profile_share_export_save(
     app: AppHandle,
@@ -285,35 +308,45 @@ pub async fn profile_share_export_save(
 ) -> Result<bool, AppError> {
     let store = state.store.clone();
     blocking(move || {
+        let filename = share_export_filename(&store, profile_id)?;
         let mut dialog = app
             .dialog()
             .file()
             .set_parent(&window)
             .add_filter("LCMM 配置分享文件", &["lcmm"])
             .set_title("导出配置分享文件")
-            .set_file_name("LCMM-profile.lcmm");
+            .set_file_name(filename);
         if let Ok(documents) = app.path().document_dir() {
             dialog = dialog.set_directory(documents);
         }
-        let Some(file) = dialog.blocking_save_file() else {
-            return Ok(false);
-        };
-        let mut path = file.into_path().map_err(|_| AppError::DataUnavailable)?;
-        if !path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("lcmm"))
-        {
-            let mut name = path
-                .file_name()
-                .ok_or(AppError::DataUnavailable)?
-                .to_os_string();
-            name.push(".lcmm");
-            path.set_file_name(name);
-        }
-        store.export_shared_archive(profile_id, &settings, &path)?;
-        Ok(true)
+        let path = dialog
+            .blocking_save_file()
+            .map(|file| file.into_path().map_err(|_| AppError::DataUnavailable))
+            .transpose()?;
+        save_share_archive(&store, profile_id, &settings, path)
     })
     .await
+}
+
+fn save_share_archive(
+    store: &Store,
+    profile_id: Uuid,
+    settings: &[String],
+    path: Option<PathBuf>,
+) -> Result<bool, AppError> {
+    let Some(mut path) = path else {
+        return Ok(false);
+    };
+    if !is_share_archive(&path) {
+        let mut name = path
+            .file_name()
+            .ok_or(AppError::DataUnavailable)?
+            .to_os_string();
+        name.push(".lcmm");
+        path.set_file_name(name);
+    }
+    store.export_shared_archive(profile_id, settings, &path)?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -509,6 +542,57 @@ pub fn task_cancel(state: State<'_, Prototype>, task_id: Uuid) -> Result<bool, A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn share_export_suggests_the_selected_profiles_filename() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::new(data.path().to_path_buf());
+        let cases = [
+            ("周末 联机", "LCMM-周末 联机.lcmm"),
+            (
+                r#"甲<乙>丙:丁"戊/己\庚|辛?壬*癸. ."#,
+                "LCMM-甲_乙_丙_丁_戊_己_庚_辛_壬_癸.lcmm",
+            ),
+            ("...", "LCMM-profile.lcmm"),
+            ("CON", "LCMM-CON.lcmm"),
+            ("已有后缀.LCMM", "LCMM-已有后缀.LCMM"),
+        ];
+        let profiles: Vec<_> = cases
+            .iter()
+            .map(|(name, _)| store.create_profile(name).unwrap())
+            .collect();
+        for (profile, (_, expected)) in profiles.iter().zip(cases) {
+            assert_eq!(share_export_filename(&store, profile.id).unwrap(), expected);
+        }
+        assert_eq!(
+            share_export_filename(&store, Uuid::new_v4()),
+            Err(AppError::ProfileNotFound)
+        );
+    }
+
+    #[test]
+    fn share_export_keeps_custom_names_and_adds_the_extension_once() {
+        let data = tempfile::tempdir().unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let store = Store::new(data.path().to_path_buf());
+        let profile = store.create_profile("联机配置").unwrap();
+        let catalog = Catalog::new(data.path().join("cache/catalog"));
+
+        assert_eq!(save_share_archive(&store, profile.id, &[], None), Ok(false));
+        assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 0);
+
+        for (chosen, expected) in [
+            ("手动改名", "手动改名.lcmm"),
+            ("自定义 分享.LCMM", "自定义 分享.LCMM"),
+        ] {
+            let path = Some(output.path().join(chosen));
+            assert_eq!(save_share_archive(&store, profile.id, &[], path), Ok(true));
+            let saved = output.path().join(expected);
+            assert!(saved.is_file());
+            assert!(store.preview_shared_file(&saved, &catalog).is_ok());
+        }
+        assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 2);
+    }
 
     #[test]
     fn native_share_drop_is_single_use_and_newest_file_wins() {

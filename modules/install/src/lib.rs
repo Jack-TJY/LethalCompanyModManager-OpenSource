@@ -83,6 +83,11 @@ impl Store {
         Ok(profiles)
     }
 
+    pub fn profile_name(&self, id: Uuid) -> Result<String, AppError> {
+        let _lock = self.lock()?;
+        Ok(self.profile_file(id)?.name)
+    }
+
     pub fn create_profile(&self, name: &str) -> Result<Profile, AppError> {
         let id = Uuid::new_v4();
         let file = ProfileFile::new(id, name)?;
