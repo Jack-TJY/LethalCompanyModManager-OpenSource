@@ -138,6 +138,16 @@ pub async fn profile_create(
 }
 
 #[tauri::command]
+pub async fn profile_rename(
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+    name: String,
+) -> Result<(), AppError> {
+    let store = state.store.clone();
+    blocking(move || store.rename_profile(profile_id, &name)).await
+}
+
+#[tauri::command]
 pub async fn profile_list(state: State<'_, Prototype>) -> Result<Vec<Profile>, AppError> {
     let store = state.store.clone();
     blocking(move || {

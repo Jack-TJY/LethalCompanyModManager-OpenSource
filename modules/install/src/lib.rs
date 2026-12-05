@@ -98,6 +98,13 @@ impl Store {
         self.profile(id)
     }
 
+    pub fn rename_profile(&self, id: Uuid, name: &str) -> Result<(), AppError> {
+        let file = ProfileFile::new(id, name)?;
+        let _lock = self.lock()?;
+        self.profile_file(id)?;
+        write_json(&self.profile_directory(id).join("profile.json"), &file).map_err(|_| DATA_ERROR)
+    }
+
     fn stage_profile(&self, file: &ProfileFile) -> Result<tempfile::TempDir, AppError> {
         let profiles = self.root.join("profiles");
         fs::create_dir_all(&profiles).map_err(|_| DATA_ERROR)?;

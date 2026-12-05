@@ -11,6 +11,7 @@ import {
 import { steamErrorMessage } from "./api/steam";
 
 const props = defineProps<{
+  mode: "import" | "export";
   profile?: Profile;
   busy: boolean;
   dropped?: string;
@@ -19,9 +20,6 @@ const emit = defineEmits<{
   dismiss: [];
   import: [revision: string, name: string];
 }>();
-const mode = ref<"export" | "import">(
-  props.profile && !props.dropped ? "export" : "import",
-);
 const exportPlan = shallowRef<Awaited<ReturnType<typeof previewShareExport>>>();
 const importPlan = shallowRef<ShareImportPlan>();
 const selected = ref<string[]>([]);
@@ -30,25 +28,13 @@ const working = ref(false);
 const error = ref("");
 const saved = ref(false);
 const manifest = computed(() =>
-  mode.value === "import"
+  props.mode === "import"
     ? importPlan.value?.manifest
     : exportPlan.value?.manifest,
 );
 const preview = computed(() =>
-  mode.value === "import" ? importPlan.value : exportPlan.value,
+  props.mode === "import" ? importPlan.value : exportPlan.value,
 );
-
-async function selectMode(value: "export" | "import") {
-  mode.value = value;
-  error.value = "";
-  saved.value = false;
-  if (value === "export" && props.profile && !exportPlan.value) {
-    const id = props.profile.id;
-    await perform(async () => {
-      exportPlan.value = await previewShareExport(id);
-    });
-  }
-}
 
 async function perform(action: () => Promise<void>) {
   working.value = true;
@@ -76,6 +62,7 @@ function importFile(dropped?: string) {
   importPlan.value = undefined;
   void perform(async () => {
     importPlan.value = (await openShare(dropped)) ?? undefined;
+    name.value = importPlan.value?.suggestedName ?? "共享配置";
   });
 }
 
@@ -86,31 +73,22 @@ function confirmImport() {
 }
 
 onMounted(() => {
-  if (props.dropped) importFile(props.dropped);
-  else void selectMode(mode.value);
+  if (props.mode === "import") {
+    importFile(props.dropped);
+  } else if (props.profile) {
+    const id = props.profile.id;
+    void perform(async () => {
+      exportPlan.value = await previewShareExport(id);
+    });
+  }
 });
 </script>
 
 <template>
-  <AppDialog title="共享配置" @dismiss="!working && emit('dismiss')">
-    <div class="dialog-actions">
-      <button
-        type="button"
-        :aria-pressed="mode === 'export'"
-        :disabled="working || !profile"
-        @click="selectMode('export')"
-      >
-        导出分享文件
-      </button>
-      <button
-        type="button"
-        :aria-pressed="mode === 'import'"
-        :disabled="working"
-        @click="selectMode('import')"
-      >
-        导入分享文件
-      </button>
-    </div>
+  <AppDialog
+    :title="mode === 'import' ? '导入配置' : '导出配置'"
+    @dismiss="!working && emit('dismiss')"
+  >
     <p v-if="working" role="status">
       {{ mode === "import" ? "正在打开清单并核对版本…" : "正在处理导出…" }}
     </p>
@@ -233,8 +211,5 @@ onMounted(() => {
 }
 .share-items input {
   min-height: 0;
-}
-button[aria-pressed="true"] {
-  border-color: var(--primary);
 }
 </style>

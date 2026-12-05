@@ -11,6 +11,8 @@ mod tests;
 
 const MANIFEST: &str = "profile.json";
 const INDEX: &str = "local-mods.json";
+// Existing readers ignore the ZIP comment and continue reading the same entries.
+const NAME_COMMENT: &str = "LCMM profile name: ";
 const PREFIX: &str = "local/";
 const MAX_PAYLOAD: u64 = 512 * 1024 * 1024;
 const MAX_ARCHIVE: u64 = MAX_PAYLOAD + 8 * 1024 * 1024;
@@ -37,6 +39,7 @@ struct Attachment {
 pub(super) struct Snapshot {
     file: Arc<tempfile::NamedTempFile>,
     pub(super) index: Arc<Index>,
+    pub(super) profile_name: Option<String>,
     bytes: u64,
 }
 
@@ -160,12 +163,19 @@ impl Store {
         destination: &Path,
     ) -> Result<(), AppError> {
         let _lock = self.lock()?;
+        let profile = self.profile_file(id)?;
         let runtime = self.shared_runtime(id)?;
         let (mut manifest, index) = contents(&runtime)?;
         add_settings(&runtime, &mut manifest, selected)?;
         let parent = destination.parent().ok_or(DATA_ERROR)?;
         let mut output = tempfile::NamedTempFile::new_in(parent).map_err(|_| DATA_ERROR)?;
-        write_archive(&runtime, &manifest, &index, output.as_file_mut())?;
+        write_archive(
+            &runtime,
+            &manifest,
+            &index,
+            &profile.name,
+            output.as_file_mut(),
+        )?;
         output.as_file().sync_all().map_err(|_| DATA_ERROR)?;
         output.persist(destination).map_err(|_| DATA_ERROR)?;
         Ok(())
@@ -199,6 +209,7 @@ fn write_archive(
     runtime: &Path,
     manifest: &Manifest,
     index: &Index,
+    profile_name: &str,
     output: &mut File,
 ) -> Result<(), AppError> {
     let json = serde_json::to_vec(index).map_err(|_| INVALID)?;
@@ -206,6 +217,8 @@ fn write_archive(
         return Err(TOO_LARGE);
     }
     let mut zip = ZipWriter::new(output);
+    zip.set_comment(format!("{NAME_COMMENT}{profile_name}"))
+        .map_err(|_| DATA_ERROR)?;
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for (name, data) in [(MANIFEST, manifest.encode()?), (INDEX, json)] {
         zip.start_file(name, options).map_err(|_| DATA_ERROR)?;
@@ -279,11 +292,17 @@ fn read_archive(input: impl Read) -> Result<(Manifest, Snapshot), AppError> {
     if !expected.is_empty() {
         return Err(INVALID);
     }
+    let profile_name = std::str::from_utf8(zip.comment())
+        .ok()
+        .and_then(|comment| comment.strip_prefix(NAME_COMMENT))
+        .and_then(|name| ProfileFile::new(Uuid::nil(), name).ok())
+        .map(|profile| profile.name);
     Ok((
         manifest,
         Snapshot {
             file: Arc::new(snapshot),
             index: Arc::new(index),
+            profile_name,
             bytes,
         },
     ))

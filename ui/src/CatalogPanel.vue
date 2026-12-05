@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import ModCover from "./ModCover.vue";
 import UiIcon from "./UiIcon.vue";
+import { useCatalogPagination } from "./catalogPagination";
 import {
   cacheMessage,
   catalogCategories,
@@ -10,13 +11,10 @@ import {
   catalogErrorMessage,
   catalogVersions,
   resolveCatalogLink,
-  searchCatalog,
   type CatalogValue,
   type Category,
   type Detail,
   type PackageRef,
-  type Page,
-  type Search,
   type Sort,
   type Summary,
 } from "./api/catalog";
@@ -31,17 +29,27 @@ const link = ref("");
 
 const categories = ref<Category[]>([]);
 const categoryError = ref(false);
-const activeSearch = ref<Omit<Search, "page" | "refresh">>({
-  query: "",
-  category: null,
-  sort: "most-downloaded",
-});
-const page = ref<CatalogValue<Page> | null>(null);
-const pendingPage = ref<number | null>(null);
-const loading = computed(() => pendingPage.value !== null);
-const failedPage = ref<{ number: number; message: string } | null>(null);
-const pageInput = ref("1");
-const pageInputError = ref("");
+const {
+  rows,
+  page,
+  number,
+  last,
+  visibleResults,
+  loading,
+  pendingPage,
+  failedPage,
+  fillError,
+  pageInput,
+  inputError,
+  goToPage,
+  submitPage,
+  search,
+  refresh,
+  retry,
+} = useCatalogPagination();
+const resultSlot = ref<HTMLElement | null>(null);
+const resultList = ref<HTMLElement | null>(null);
+let resizeObserver: ResizeObserver | undefined;
 
 const detail = ref<CatalogValue<Detail> | null>(null);
 const detailLoading = ref(false);
@@ -73,70 +81,17 @@ async function loadCategories(refresh = false) {
   }
 }
 
-async function loadPage(number: number, refresh = false) {
-  if (loading.value) return;
-  pendingPage.value = number;
-  failedPage.value = null;
-  pageInputError.value = "";
-  pageInput.value = String(page.value?.data.page ?? 1);
-  try {
-    const result = await searchCatalog({
-      ...activeSearch.value,
-      page: number,
-      refresh,
-    });
-    if (number > 1 && !result.data.results.length) {
-      failedPage.value = { number, message: `当前目录没有第 ${number} 页。` };
-      return;
-    }
-    page.value = result;
-    pageInput.value = String(result.data.page);
-  } catch (error) {
-    failedPage.value = { number, message: catalogErrorMessage(error) };
-  } finally {
-    pendingPage.value = null;
-  }
-}
-
-function jumpToPage() {
-  const current = page.value?.data;
-  if (!current || loading.value) return;
-  // Thunderstore returns a full page whenever there is a next page.
-  const lastPage = current.hasNext
-    ? Math.ceil(current.count / current.results.length)
-    : current.page;
-  const input = pageInput.value.trim();
-  const number = Number(input);
-  if (
-    !/^\d+$/.test(input) ||
-    number < 1 ||
-    number > Math.min(lastPage, 0xffff_ffff)
-  ) {
-    pageInputError.value = `请输入 1 到 ${lastPage} 之间的整数页码。`;
-    return;
-  }
-  if (number === current.page) {
-    pageInput.value = String(current.page);
-    pageInputError.value = "";
-    return;
-  }
-  void loadPage(number);
-}
-
 function submitSearch() {
-  if (loading.value) return;
-  activeSearch.value = {
+  search({
     query: query.value.trim(),
     category: category.value ? Number(category.value) : null,
     sort: sort.value,
-  };
-  page.value = null;
-  void loadPage(1);
+  });
 }
 
 function refreshPage() {
   if (loading.value) return;
-  void loadPage(page.value?.data.page ?? 1, true);
+  refresh();
   void loadCategories(true);
 }
 
@@ -212,10 +167,25 @@ function closeDetail() {
 }
 
 onMounted(() => {
-  void loadPage(1);
+  submitSearch();
   void loadCategories();
   void catalogCover(null).catch(() => undefined);
+  const slot = resultSlot.value;
+  const list = resultList.value;
+  if (!slot || !list) return;
+  resizeObserver = new ResizeObserver(([entry]) => {
+    if (!entry.contentRect.height) return;
+    const style = getComputedStyle(list);
+    const row = parseFloat(style.gridAutoRows);
+    const gap = parseFloat(style.rowGap);
+    rows.value = Math.max(
+      1,
+      Math.floor((entry.contentRect.height + gap) / (row + gap)),
+    );
+  });
+  resizeObserver.observe(slot);
 });
+onUnmounted(() => resizeObserver?.disconnect());
 </script>
 
 <template>
@@ -276,125 +246,112 @@ onMounted(() => {
       </form>
     </div>
 
-    <p v-if="categoryError" class="catalog-status muted">
-      分类暂时不可用，仍可搜索模组。
-    </p>
-
     <div
       class="catalog-content"
       :class="{ split: detail || detailLoading || detailError }"
     >
       <section class="result-area" aria-label="搜索结果" :aria-busy="loading">
-        <p
-          v-if="loading && (!page || pendingPage === page.data.page)"
-          class="catalog-status muted"
-          role="status"
-        >
-          正在加载目录…
-        </p>
-        <template v-if="page">
-          <p
-            v-if="cacheMessage(page)"
-            class="catalog-status muted"
-            role="status"
+        <div class="result-status muted">
+          <span v-if="loading" role="status"
+            >正在加载第 {{ pendingPage }} 页…</span
           >
-            {{ cacheMessage(page) }}
-          </p>
-          <p
-            v-if="!loading && !failedPage && page.data.results.length === 0"
-            class="catalog-status"
+          <span
+            v-else-if="inputError"
+            id="catalog-page-error"
+            class="error"
             role="status"
+            :title="inputError"
+            >{{ inputError }}</span
           >
-            没有符合条件的模组。
-          </p>
-          <template v-if="page.data.results.length">
-            <p class="catalog-status muted">
-              共 {{ count.format(page.data.count) }} 个结果
-            </p>
-            <ul class="result-list">
-              <li
-                v-for="item in page.data.results"
-                :key="item.namespace + '/' + item.name"
-              >
-                <button
-                  type="button"
-                  class="result"
-                  :aria-label="'查看 ' + item.name + ' · ' + item.namespace"
-                  @click="showPackage(item)"
-                >
-                  <ModCover :icon-url="item.iconUrl" />
-                  <span class="result-content">
-                    <span class="result-title">{{ item.name }}</span>
-                    <span class="result-meta"
-                      >{{ item.namespace }} ·
-                      {{ count.format(item.downloadCount) }} 次下载</span
-                    >
-                    <span v-if="item.description" class="result-description">{{
-                      item.description
-                    }}</span>
-                  </span>
-                </button>
-              </li>
-            </ul>
-            <form
-              class="pagination"
-              aria-label="目录分页"
-              @submit.prevent="jumpToPage"
-            >
-              <button
-                type="button"
-                :disabled="loading || page.data.page <= 1"
-                @click="loadPage(page.data.page - 1)"
-              >
-                上一页
-              </button>
-              <label class="page-picker">
-                <span>第</span>
-                <input
-                  v-model="pageInput"
-                  inputmode="numeric"
-                  aria-label="页码"
-                  :aria-invalid="!!pageInputError"
-                  :aria-describedby="
-                    pageInputError ? 'catalog-page-error' : undefined
-                  "
-                  :readonly="loading"
-                  @input="pageInputError = ''"
-                />
-                <span>页</span>
-              </label>
-              <button type="submit" :disabled="loading">跳转</button>
-              <button
-                type="button"
-                :disabled="loading || !page.data.hasNext"
-                @click="loadPage(page.data.page + 1)"
-              >
-                下一页
-              </button>
-            </form>
-            <p
-              v-if="pageInputError"
-              id="catalog-page-error"
-              class="catalog-status error pagination-status"
+          <template v-else-if="failedPage || fillError">
+            <span
+              class="error"
               role="status"
+              :title="failedPage?.message ?? fillError"
+              >{{ failedPage?.message ?? fillError }}</span
             >
-              {{ pageInputError }}
-            </p>
-            <p
-              v-if="pendingPage !== null && pendingPage !== page.data.page"
-              class="catalog-status muted pagination-status"
-              role="status"
-            >
-              正在加载第 {{ pendingPage }} 页…
-            </p>
+            <button type="button" @click="retry">
+              重试第 {{ failedPage?.number ?? number }} 页
+            </button>
           </template>
-        </template>
-        <div v-if="failedPage" class="catalog-status search-failure">
-          <p class="error" role="status">{{ failedPage.message }}</p>
-          <button type="button" @click="loadPage(failedPage.number, true)">
-            重试第 {{ failedPage.number }} 页
-          </button>
+          <span v-else-if="page && !page.data.count" role="status"
+            >没有符合条件的模组。</span
+          >
+          <template v-else-if="page">
+            <span :title="cacheMessage(page)">
+              共 {{ count.format(page.data.count) }} 个结果
+              {{ cacheMessage(page) ? " · " + cacheMessage(page) : "" }}
+            </span>
+            <span
+              v-if="categoryError"
+              role="status"
+              title="分类暂时不可用，仍可搜索模组。"
+              >分类暂不可用</span
+            >
+          </template>
         </div>
+        <div ref="resultSlot" class="result-slot">
+          <ul ref="resultList" class="result-list">
+            <li
+              v-for="(item, index) in visibleResults"
+              :key="item.namespace + '/' + item.name + '/' + index"
+            >
+              <button
+                type="button"
+                class="result"
+                :aria-label="'查看 ' + item.name + ' · ' + item.namespace"
+                @click="showPackage(item)"
+              >
+                <ModCover :icon-url="item.iconUrl" />
+                <span class="result-content">
+                  <span class="result-title">{{ item.name }}</span>
+                  <span class="result-meta"
+                    >{{ item.namespace }} ·
+                    {{ count.format(item.downloadCount) }} 次下载</span
+                  >
+                  <span v-if="item.description" class="result-description">{{
+                    item.description
+                  }}</span>
+                </span>
+              </button>
+            </li>
+          </ul>
+        </div>
+        <form
+          v-if="page?.data.count"
+          class="pagination"
+          aria-label="目录分页"
+          @submit.prevent="submitPage"
+        >
+          <button
+            type="button"
+            :disabled="loading || number <= 1"
+            @click="goToPage(number - 1)"
+          >
+            上一页
+          </button>
+          <label class="page-picker">
+            <span>第</span>
+            <input
+              v-model="pageInput"
+              inputmode="numeric"
+              aria-label="页码"
+              :aria-invalid="!!inputError"
+              :aria-describedby="inputError ? 'catalog-page-error' : undefined"
+              :readonly="loading"
+              @input="inputError = ''"
+            />
+            <span>页</span>
+          </label>
+          <button type="submit" :disabled="loading">跳转</button>
+          <button
+            type="button"
+            :disabled="loading || number >= last"
+            @click="goToPage(number + 1)"
+          >
+            下一页
+          </button>
+        </form>
       </section>
 
       <section
@@ -508,6 +465,13 @@ onMounted(() => {
 <style scoped>
 .catalog {
   container-type: inline-size;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding-block: clamp(8px, 2vh, 20px);
+}
+.catalog .page-heading {
+  margin-bottom: 0.45rem;
 }
 .catalog-source {
   font-size: 0.83rem;
@@ -539,36 +503,65 @@ onMounted(() => {
 select {
   max-width: 100%;
 }
-.search-failure p {
-  margin-top: 0;
-}
 .catalog-status {
   margin: 0.65rem 0;
   font-size: 0.88rem;
 }
 .catalog-content {
-  margin-top: 0.9rem;
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  margin-top: 0.35rem;
 }
 .catalog-content.split {
-  display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
-  align-items: start;
   gap: 0.85rem;
+}
+.result-area {
+  display: grid;
+  grid-template-rows: 1.8rem minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+}
+.result-status {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+}
+.result-status span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.result-status button {
+  min-height: 0;
+  padding-block: 2px;
+  white-space: nowrap;
+}
+.result-slot {
+  overflow: clip;
 }
 .result-list {
   display: grid;
-  gap: 0.45rem;
+  grid-auto-rows: 62px;
+  gap: 6px;
   padding: 0;
   margin: 0;
   list-style: none;
 }
 .result {
   width: 100%;
+  height: 100%;
+  --cover-size: 2.5rem;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 0.65rem;
-  padding: 0.65rem 0.8rem;
+  padding: 0.2rem 0.7rem;
   text-align: left;
   overflow-wrap: anywhere;
   white-space: normal;
@@ -577,10 +570,17 @@ select {
 }
 .result-content {
   display: grid;
-  gap: 0.24rem;
+  min-width: 0;
 }
 .result-title {
   font-weight: 650;
+}
+.result-title,
+.result-meta,
+.result-description {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .result-meta,
 .result-description {
@@ -590,6 +590,9 @@ select {
   color: var(--muted);
 }
 .catalog-detail {
+  align-self: start;
+  max-height: 100%;
+  overflow: auto;
   padding: 13px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -635,8 +638,12 @@ select {
 }
 .pagination {
   justify-content: center;
-  margin-top: 0.8rem;
+  margin-top: 0.35rem;
+  gap: 0.3rem;
   font-size: 0.9rem;
+}
+.pagination button {
+  padding-inline: 0.4rem;
 }
 .page-picker {
   display: inline-flex;
@@ -648,15 +655,48 @@ select {
   padding-inline: 0.25rem;
   text-align: center;
 }
-.pagination-status {
-  text-align: center;
-}
 @container (max-width: 650px) {
   .catalog-content.split {
     grid-template-columns: minmax(0, 1fr);
   }
   .catalog-content.split .catalog-detail {
-    grid-row: 1;
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+  }
+}
+@container (max-width: 500px) {
+  .catalog-tools {
+    padding: 6px;
+  }
+  .search-form,
+  .link-form {
+    display: grid;
+    gap: 4px;
+  }
+  .search-form {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  }
+  .search-form input {
+    grid-column: span 2;
+  }
+  .search-form select {
+    padding-inline: 4px;
+  }
+  .link-form {
+    grid-template-columns: minmax(0, 1fr) auto;
+    margin-top: 4px;
+  }
+}
+@media (max-height: 440px) {
+  .result-list {
+    grid-auto-rows: 44px;
+  }
+  .result {
+    --cover-size: 2rem;
+  }
+  .result-description {
+    display: none;
   }
 }
 </style>

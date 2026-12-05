@@ -4,6 +4,7 @@ import {
   cancelTask,
   createProfile,
   listProfiles,
+  renameProfile,
   type Profile,
   type TaskFinished,
   type TaskProgress,
@@ -93,6 +94,16 @@ export function useWorkspace() {
     return active && (active.id === null || active.id === taskId)
       ? active
       : null;
+  }
+
+  async function rename(id: string, name: string) {
+    editing.value = true;
+    try {
+      await renameProfile(id, name);
+      await refresh(id);
+    } finally {
+      editing.value = false;
+    }
   }
 
   async function finish(result: TaskFinished) {
@@ -193,6 +204,7 @@ export function useWorkspace() {
     profile,
     busy,
     create,
+    rename,
     loadProfiles,
     report,
     reportError,

@@ -26,7 +26,8 @@ const emit = defineEmits<{
   modded: [];
   browse: [];
   localImport: [];
-  share: [];
+  importProfile: [];
+  exportProfile: [];
 }>();
 const {
   profiles,
@@ -36,11 +37,12 @@ const {
   ready,
   modsKey,
   create,
+  rename,
   run,
   reportError,
   job,
 } = props.workspace;
-const mode = ref<"create" | "copy" | null>(null);
+const mode = ref<"create" | "copy" | "rename" | null>(null);
 const name = ref("");
 const field = ref<HTMLInputElement | null>(null);
 const log = ref<ProfileLog | null>(null);
@@ -51,12 +53,18 @@ const deleting = ref<{ id: string; name: string } | null>(null);
 watch(selected, () => {
   log.value = null;
   logOpen.value = false;
+  if (mode.value !== "create") mode.value = null;
 });
 
-async function openEditor(action: "create" | "copy") {
+async function openEditor(action: "create" | "copy" | "rename") {
   mode.value = action;
+  const current = profile.value?.name ?? "";
   name.value =
-    action === "copy" ? (profile.value?.name.slice(0, 43) ?? "") + " 副本" : "";
+    action === "copy"
+      ? current.slice(0, 43) + " 副本"
+      : action === "rename"
+        ? current
+        : "";
   await nextTick();
   field.value?.select();
 }
@@ -67,6 +75,8 @@ async function saveProfile() {
   try {
     if (mode.value === "create") {
       await create(displayName);
+    } else if (mode.value === "rename") {
+      await rename(selected.value, displayName);
     } else {
       const source = selected.value;
       const destination = crypto.randomUUID();
@@ -172,9 +182,16 @@ async function refreshLog() {
           <button
             type="button"
             :disabled="busy || launchBusy"
-            @click="emit('share')"
+            @click="emit('importProfile')"
           >
-            共享配置
+            导入配置
+          </button>
+          <button
+            type="button"
+            :disabled="!profile || busy || launchBusy"
+            @click="emit('exportProfile')"
+          >
+            导出配置
           </button>
           <button
             v-if="canScanLocal"
@@ -198,6 +215,14 @@ async function refreshLog() {
           <button
             v-if="profile"
             type="button"
+            :disabled="busy"
+            @click="openEditor('rename')"
+          >
+            重命名配置
+          </button>
+          <button
+            v-if="profile"
+            type="button"
             class="error"
             :disabled="busy || launchBusy"
             @click="deleting = { id: profile.id, name: profile.name }"
@@ -217,7 +242,7 @@ async function refreshLog() {
           required
         />
         <button class="primary" type="submit" :disabled="busy || !name.trim()">
-          {{ mode === "copy" ? "复制" : "创建" }}
+          {{ { copy: "复制", create: "创建", rename: "保存名称" }[mode] }}
         </button>
         <button type="button" :disabled="busy" @click="mode = null">
           取消
