@@ -177,6 +177,7 @@ impl Store {
 
     pub fn recover_startup(&self) -> Result<(), AppError> {
         let _lock = self.lock()?;
+        packages::recover_pending_downloads(&self.root);
         let profiles = self.root.join("profiles");
         match fs::read_dir(profiles) {
             Ok(entries) => {
@@ -334,6 +335,37 @@ mod tests {
     use super::*;
     use lcmm_common::TaskControl;
     use std::sync::Arc;
+
+    #[test]
+    fn startup_recovers_only_abandoned_package_downloads() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::new(data.path().to_path_buf());
+        let cache = data.path().join("cache/packages");
+        store.recover_startup().unwrap();
+        assert!(!cache.exists());
+        fs::create_dir_all(&cache).unwrap();
+
+        let pending = cache.join("pending-package-interrupted");
+        let cached = cache.join(format!("{}-{}.zip", "a".repeat(64), "b".repeat(64)));
+        let unrelated = cache.join("notes.txt");
+        let directory = cache.join("pending-package-directory");
+        fs::write(&pending, b"incomplete download").unwrap();
+        fs::write(&cached, b"cached archive").unwrap();
+        fs::write(&unrelated, b"unrelated file").unwrap();
+        fs::create_dir(&directory).unwrap();
+
+        let active_operation = store.lock().unwrap();
+        assert_eq!(store.recover_startup(), Err(AppError::OperationBusy));
+        assert!(pending.is_file());
+        drop(active_operation);
+
+        store.recover_startup().unwrap();
+        assert!(!pending.exists());
+        assert_eq!(fs::read(cached).unwrap(), b"cached archive");
+        assert_eq!(fs::read(unrelated).unwrap(), b"unrelated file");
+        assert!(directory.is_dir());
+        store.recover_startup().unwrap();
+    }
 
     #[test]
     fn cancelled_install_leaves_the_profile_unmodified() {
