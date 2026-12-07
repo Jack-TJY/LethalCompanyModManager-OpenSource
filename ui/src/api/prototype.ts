@@ -31,6 +31,12 @@ export interface ProfileLog {
   lines: string[];
 }
 
+export interface ModSetting {
+  text: string;
+  revision: string;
+  readOnly: boolean;
+}
+
 export type ChangeKind = "enable" | "disable" | "remove" | "update";
 
 export interface InstalledMod {
@@ -171,6 +177,22 @@ export const copyProfile = (
 ) => invoke<string>("profile_copy", { profileId, destinationId, name });
 export const listProfileMods = (profileId: string) =>
   invoke<InstalledMod[]>("profile_mods", { profileId });
+export const listModSettings = (profileId: string) =>
+  invoke<string[]>("profile_mod_settings", { profileId });
+export const readModSetting = (profileId: string, name: string) =>
+  invoke<ModSetting>("profile_mod_setting_read", { profileId, name });
+export const saveModSetting = (
+  profileId: string,
+  name: string,
+  revision: string,
+  text: string,
+) =>
+  invoke<string>("profile_mod_setting_save", {
+    profileId,
+    name,
+    revision,
+    text,
+  });
 export const checkModUpdates = (profileId: string, item: InstalledMod) =>
   invoke<UpdateOptions>("profile_mod_updates", {
     profileId,
