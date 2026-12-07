@@ -35,6 +35,13 @@ const messages = {
   SHARE_TOO_LARGE: "分享文件超过大小或条目数量上限。",
   SHARE_INTEGRITY_MISMATCH: "下载包校验值与清单不一致，配置未创建。",
   PROFILE_INCOMPLETE: "此配置缺少安装文件，无法启动。",
+  MOD_SETTING_UNAVAILABLE: "此设置文件已移除，或无法在当前配置中安全打开。",
+  MOD_SETTING_READ_ONLY: "设置文件为只读，无法保存。",
+  MOD_SETTING_INVALID_TEXT: "设置文件须为 UTF-8 文本，并且不能包含空字符。",
+  MOD_SETTING_INVALID_JSON: "JSON 语法有误，请修正后保存。",
+  MOD_SETTING_CHANGED:
+    "磁盘上的文件已被修改。请复制需要保留的草稿内容，再重新读取文件。",
+  MOD_SETTING_TOO_LARGE: "设置文件超过 4 MiB，无法在这里编辑。",
   INSTALL_PLAN_CHANGED: "安装计划已变化，请刷新后再安装。",
   DEPENDENCY_MISSING: "Thunderstore 上找不到所需依赖或该版本已下架。",
   DEPENDENCY_CONFLICT: "依赖要求不同的版本，无法在同一配置中安装。",

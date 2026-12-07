@@ -2,6 +2,7 @@
 import { nextTick, ref, watch } from "vue";
 import AppDialog from "./AppDialog.vue";
 import InstalledMods from "./InstalledMods.vue";
+import ModConfigDialog from "./ModConfigDialog.vue";
 import UiIcon from "./UiIcon.vue";
 import {
   applyProfileChange,
@@ -49,6 +50,7 @@ const log = ref<ProfileLog | null>(null);
 const logOpen = ref(false);
 const logLoading = ref(false);
 const deleting = ref<{ id: string; name: string } | null>(null);
+const editingSettings = ref<{ id: string; name: string } | null>(null);
 
 watch(selected, () => {
   log.value = null;
@@ -180,6 +182,14 @@ async function refreshLog() {
         </div>
         <div class="profile-actions">
           <button
+            v-if="profile"
+            type="button"
+            :disabled="busy || launchBusy"
+            @click="editingSettings = { id: profile.id, name: profile.name }"
+          >
+            模组设置
+          </button>
+          <button
             type="button"
             :disabled="busy || launchBusy"
             @click="emit('importProfile')"
@@ -264,6 +274,13 @@ async function refreshLog() {
         </button>
       </div>
     </AppDialog>
+
+    <ModConfigDialog
+      v-if="editingSettings"
+      :profile="editingSettings"
+      :busy="busy || launchBusy"
+      @dismiss="editingSettings = null"
+    />
 
     <InstalledMods
       v-if="selected"

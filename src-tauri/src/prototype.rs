@@ -224,6 +224,37 @@ pub async fn profile_mods(
 }
 
 #[tauri::command]
+pub async fn profile_mod_settings(
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+) -> Result<Vec<String>, AppError> {
+    let store = state.store.clone();
+    blocking(move || store.list_mod_settings(profile_id)).await
+}
+
+#[tauri::command]
+pub async fn profile_mod_setting_read(
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+    name: String,
+) -> Result<lcmm_install::ModSetting, AppError> {
+    let store = state.store.clone();
+    blocking(move || store.read_mod_setting(profile_id, &name)).await
+}
+
+#[tauri::command]
+pub async fn profile_mod_setting_save(
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+    name: String,
+    revision: String,
+    text: String,
+) -> Result<String, AppError> {
+    let store = state.store.clone();
+    blocking(move || store.save_mod_setting(profile_id, &name, &revision, &text)).await
+}
+
+#[tauri::command]
 pub async fn profile_local_import_preview(
     state: State<'_, Prototype>,
     directory: PathBuf,

@@ -7,6 +7,7 @@ use super::*;
 use crate::{
     local_import::LocalMod,
     local_signatures::SIGNATURES,
+    mod_config::{config_directory, valid_setting},
     resolve::{Metadata, PlanPackage, Version},
     transaction::InstalledPackage,
 };
@@ -445,25 +446,10 @@ fn dependency_warnings(manifest: &Manifest, recognized: &[String]) -> Vec<String
         .collect()
 }
 
-fn valid_setting(name: &str) -> bool {
-    !name.contains('/')
-        && packages::valid_name(name)
-        && !name.eq_ignore_ascii_case("BepInEx.cfg")
-        && name.rsplit_once('.').is_some_and(|(_, extension)| {
-            extension.eq_ignore_ascii_case("cfg") || extension.eq_ignore_ascii_case("json")
-        })
-}
-
 fn settings(runtime: &Path) -> Result<BTreeMap<String, String>, AppError> {
-    let bep = runtime.join("BepInEx");
-    let config = bep.join("config");
-    for directory in [runtime, &bep, &config] {
-        match fs::symlink_metadata(directory) {
-            Ok(meta) if meta.is_dir() && !deployment::is_reparse(&meta) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-            _ => return Err(DATA_ERROR),
-        }
-    }
+    let Some(config) = config_directory(runtime)? else {
+        return Ok(BTreeMap::new());
+    };
     let mut result = BTreeMap::new();
     for item in fs::read_dir(config).map_err(|_| DATA_ERROR)?.take(256) {
         let item = item.map_err(|_| DATA_ERROR)?;
