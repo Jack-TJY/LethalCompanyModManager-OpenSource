@@ -353,7 +353,7 @@ fn is_config(relative: &str) -> bool {
     relative.to_ascii_lowercase().starts_with("bepinex/config/")
 }
 
-fn storage_path(package: &InstalledPackage, file: &str) -> String {
+pub(super) fn storage_path(package: &InstalledPackage, file: &str) -> String {
     file_location(&package.version, package.enabled, file)
 }
 

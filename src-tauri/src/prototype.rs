@@ -1,4 +1,6 @@
 use std::{
+    collections::BTreeMap,
+    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -6,9 +8,10 @@ use std::{
 use lcmm_catalog::{Catalog, PackageRef};
 use lcmm_common::{AppError, TaskControl, TaskCtx, TaskFinished, TaskState};
 use lcmm_install::{
-    ChangeKind, ChangePlan, InstallPreview, InstalledMod, LaunchError, LocalImportPlan,
-    PREVIEW_REVISION, PlanError, Profile, ProfileLog, ResolvedPlan, SharedExport, SharedImportPlan,
-    Store, UpdateOptions,
+    ChangeKind, ChangePlan, FieldEdit, FieldKey, FormFile, FormTarget, InstallPreview,
+    InstalledMod, LaunchError, LocalImportPlan, ModForm, ModTarget, PREVIEW_REVISION, PlanError,
+    PresetDiff, Profile, ProfileLog, ResolvedPlan, SettingAvailability, SharedExport,
+    SharedImportPlan, Store, UpdateOptions,
 };
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, async_runtime};
 use tauri_plugin_dialog::DialogExt;
@@ -252,6 +255,106 @@ pub async fn profile_mod_setting_save(
 ) -> Result<String, AppError> {
     let store = state.store.clone();
     blocking(move || store.save_mod_setting(profile_id, &name, &revision, &text)).await
+}
+
+#[tauri::command]
+pub async fn profile_mod_form(
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+    target: ModTarget,
+) -> Result<ModForm, AppError> {
+    let store = state.store.clone();
+    blocking(move || store.mod_form(profile_id, &target)).await
+}
+
+#[tauri::command]
+pub async fn profile_mod_settings_scan(
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+) -> Result<BTreeMap<String, SettingAvailability>, AppError> {
+    let store = state.store.clone();
+    blocking(move || store.scan_mod_settings(profile_id)).await
+}
+
+#[tauri::command]
+pub async fn profile_mod_form_save(
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+    target: FormTarget,
+    changes: Vec<FieldEdit>,
+) -> Result<FormFile, AppError> {
+    let store = state.store.clone();
+    blocking(move || store.save_mod_form(profile_id, &target, &changes)).await
+}
+
+#[tauri::command]
+pub async fn profile_mod_preset_export(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+    target: FormTarget,
+    fields: Vec<FieldKey>,
+) -> Result<bool, AppError> {
+    let store = state.store.clone();
+    blocking(move || {
+        let bytes = store.make_mod_preset(profile_id, &target, &fields)?;
+        let Some(file) = app
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .add_filter("模组设置预设", &["json"])
+            .set_file_name("LCMM-mod-settings.json")
+            .set_title("导出模组设置")
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = file.into_path().map_err(|_| AppError::DataUnavailable)?;
+        let directory = path.parent().ok_or(AppError::DataUnavailable)?;
+        let mut staged =
+            tempfile::NamedTempFile::new_in(directory).map_err(|_| AppError::DataUnavailable)?;
+        staged
+            .write_all(&bytes)
+            .map_err(|_| AppError::DataUnavailable)?;
+        staged
+            .as_file()
+            .sync_all()
+            .map_err(|_| AppError::DataUnavailable)?;
+        staged
+            .persist(path)
+            .map_err(|_| AppError::DataUnavailable)?;
+        Ok(true)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn profile_mod_preset_preview(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, Prototype>,
+    profile_id: Uuid,
+    target: FormTarget,
+) -> Result<Option<Vec<PresetDiff>>, AppError> {
+    let store = state.store.clone();
+    blocking(move || {
+        let Some(file) = app
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .add_filter("模组设置预设", &["json"])
+            .set_title("导入模组设置")
+            .blocking_pick_file()
+        else {
+            return Ok(None);
+        };
+        let path = file.into_path().map_err(|_| AppError::DataUnavailable)?;
+        store
+            .preview_mod_preset(profile_id, &target, &path)
+            .map(Some)
+    })
+    .await
 }
 
 #[tauri::command]

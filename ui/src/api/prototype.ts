@@ -50,6 +50,52 @@ export interface InstalledMod {
   localPath: string | null;
 }
 
+export interface SettingKey {
+  section: string;
+  key: string;
+}
+
+export interface SettingEdit extends SettingKey {
+  value: string;
+}
+
+export interface SettingField extends SettingEdit {
+  kind: "boolean" | "integer" | "number" | "text" | "choice";
+  typeName: string;
+  description: string;
+  defaultValue: string | null;
+  min: string | null;
+  max: string | null;
+  choices: string[];
+}
+
+export interface FormFile {
+  name: string;
+  revision: string;
+  readOnly: boolean;
+  fields: SettingField[];
+}
+
+export interface ModSettingsForm {
+  files: FormFile[];
+  unsupported: string[];
+  mayGenerate: boolean;
+  canExchange: boolean;
+}
+
+export interface PresetDiff extends SettingEdit {
+  current: string | null;
+  issue: "missing" | "typeChanged" | "invalidValue" | "unchanged" | null;
+}
+
+interface SettingFormTarget {
+  item: InstalledMod;
+  file: string;
+  revision: string;
+}
+
+export type SettingAvailability = "editable" | "mayGenerate";
+
 export interface LocalImportPlan {
   revision: string;
   unsupportedLoader: boolean;
@@ -192,6 +238,31 @@ export const saveModSetting = (
     name,
     revision,
     text,
+  });
+export const getModSettingsForm = (profileId: string, target: InstalledMod) =>
+  invoke<ModSettingsForm>("profile_mod_form", { profileId, target });
+export const scanModSettings = (profileId: string) =>
+  invoke<Record<string, SettingAvailability>>("profile_mod_settings_scan", {
+    profileId,
+  });
+export const saveModSettingsForm = (
+  profileId: string,
+  target: SettingFormTarget,
+  changes: SettingEdit[],
+) => invoke<FormFile>("profile_mod_form_save", { profileId, target, changes });
+export const exportModPreset = (
+  profileId: string,
+  target: SettingFormTarget,
+  fields: SettingKey[],
+) =>
+  invoke<boolean>("profile_mod_preset_export", { profileId, target, fields });
+export const previewModPreset = (
+  profileId: string,
+  target: SettingFormTarget,
+) =>
+  invoke<PresetDiff[] | null>("profile_mod_preset_preview", {
+    profileId,
+    target,
   });
 export const checkModUpdates = (profileId: string, item: InstalledMod) =>
   invoke<UpdateOptions>("profile_mod_updates", {

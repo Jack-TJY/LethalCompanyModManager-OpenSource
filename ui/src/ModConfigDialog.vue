@@ -114,7 +114,7 @@ onMounted(loadFiles);
 
 <template>
   <AppDialog
-    title="模组设置"
+    title="高级文件编辑"
     class="mod-config-dialog"
     @dismiss="request('dismiss')"
   >

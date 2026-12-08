@@ -28,6 +28,9 @@ pub use lcmm_profile::Profile;
 pub use local_import::LocalImportPlan;
 pub use manage::{ChangeKind, ChangePlan, InstalledMod, UpdateOptions};
 pub use mod_config::ModSetting;
+pub use mod_config::form::{
+    FieldEdit, FieldKey, FormFile, FormTarget, ModForm, ModTarget, PresetDiff, SettingAvailability,
+};
 pub use packages::{InstallPlan, PREVIEW_REVISION};
 pub use resolve::{PlanError, ResolvedPlan};
 pub use sharing::{SharedExport, SharedImportPlan};
