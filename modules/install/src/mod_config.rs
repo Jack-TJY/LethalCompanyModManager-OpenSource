@@ -4,6 +4,8 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 
+pub(super) mod form;
+
 const MAX_EDITOR_BYTES: usize = 4 * 1024 * 1024;
 const UNAVAILABLE: AppError = AppError::ModSettingUnavailable;
 
@@ -38,15 +40,7 @@ impl Store {
     pub fn read_mod_setting(&self, id: Uuid, name: &str) -> Result<ModSetting, AppError> {
         let _lock = self.lock()?;
         let path = self.mod_setting_path(id, name)?;
-        let (bytes, permissions) = read_setting(&path)?;
-        let revision = digest(&bytes);
-        let text = String::from_utf8(bytes).map_err(|_| AppError::ModSettingInvalidText)?;
-        validate_text(&text)?;
-        Ok(ModSetting {
-            text,
-            revision,
-            read_only: permissions.readonly(),
-        })
+        read_text(&path)
     }
 
     pub fn save_mod_setting(
@@ -70,7 +64,19 @@ impl Store {
         let _lock = self.lock()?;
         ensure_stopped()?;
         let path = self.mod_setting_path(id, name)?;
-        let (original, permissions) = read_setting(&path)?;
+        self.write_setting(id, name, revision, text, &path, ensure_stopped)
+    }
+
+    fn write_setting(
+        &self,
+        id: Uuid,
+        name: &str,
+        revision: &str,
+        text: &str,
+        path: &Path,
+        ensure_stopped: impl Fn() -> Result<(), AppError>,
+    ) -> Result<String, AppError> {
+        let (original, permissions) = read_setting(path)?;
         confirm_revision(&original, &permissions, revision)?;
         validate_text(text)?;
         if extension_is(name, "json") {
@@ -154,6 +160,22 @@ fn setting_metadata(path: &Path) -> Result<fs::Metadata, AppError> {
 }
 
 fn read_setting(path: &Path) -> Result<(Vec<u8>, fs::Permissions), AppError> {
+    read_regular(path, MAX_EDITOR_BYTES)
+}
+
+fn read_text(path: &Path) -> Result<ModSetting, AppError> {
+    let (bytes, permissions) = read_setting(path)?;
+    let revision = digest(&bytes);
+    let text = String::from_utf8(bytes).map_err(|_| AppError::ModSettingInvalidText)?;
+    validate_text(&text)?;
+    Ok(ModSetting {
+        text,
+        revision,
+        read_only: permissions.readonly(),
+    })
+}
+
+fn read_regular(path: &Path, limit: usize) -> Result<(Vec<u8>, fs::Permissions), AppError> {
     setting_metadata(path)?;
     let mut options = OpenOptions::new();
     options.read(true);
@@ -168,14 +190,14 @@ fn read_setting(path: &Path) -> Result<(Vec<u8>, fs::Permissions), AppError> {
     if !metadata.is_file() || deployment::is_reparse(&metadata) {
         return Err(UNAVAILABLE);
     }
-    if metadata.len() > MAX_EDITOR_BYTES as u64 {
+    if metadata.len() > limit as u64 {
         return Err(AppError::ModSettingTooLarge);
     }
     let mut bytes = Vec::new();
-    file.take(MAX_EDITOR_BYTES as u64 + 1)
+    file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| DATA_ERROR)?;
-    if bytes.len() > MAX_EDITOR_BYTES {
+    if bytes.len() > limit {
         return Err(AppError::ModSettingTooLarge);
     }
     Ok((bytes, metadata.permissions()))

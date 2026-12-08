@@ -42,6 +42,9 @@ const messages = {
   MOD_SETTING_CHANGED:
     "磁盘上的文件已被修改。请复制需要保留的草稿内容，再重新读取文件。",
   MOD_SETTING_TOO_LARGE: "设置文件超过 4 MiB，无法在这里编辑。",
+  MOD_SETTING_INVALID_VALUE: "请检查设置值的类型和取值范围。",
+  MOD_SETTING_PRESET_INVALID: "模组设置预设无效，或选中的设置无法导出。",
+  MOD_SETTING_PRESET_MISMATCH: "预设须匹配当前模组、安装版本和设置文件。",
   INSTALL_PLAN_CHANGED: "安装计划已变化，请刷新后再安装。",
   DEPENDENCY_MISSING: "Thunderstore 上找不到所需依赖或该版本已下架。",
   DEPENDENCY_CONFLICT: "依赖要求不同的版本，无法在同一配置中安装。",

@@ -1,19 +1,24 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { onBeforeUnmount, ref, watch } from "vue";
+import ModSettingsForm from "./ModSettingsForm.vue";
 import {
   checkModUpdates,
   listProfileMods,
   previewProfileChange,
+  scanModSettings,
   type ChangeKind,
   type ChangePlan,
   type InstalledMod,
+  type SettingAvailability,
 } from "./api/prototype";
 import { steamErrorMessage } from "./api/steam";
 
 const props = defineProps<{
   profileId: string;
+  profileName: string;
   busy: boolean;
   refreshKey: number;
+  settingsKey: number;
 }>();
 const emit = defineEmits<{ apply: [plan: ChangePlan] }>();
 const labels = {
@@ -23,6 +28,9 @@ const labels = {
   update: "更新",
 };
 const mods = ref<InstalledMod[]>([]);
+const settings = ref<InstalledMod | null>(null);
+const availability = ref<Record<string, SettingAvailability>>({});
+const scanFailed = ref(false);
 const plan = ref<ChangePlan | null>(null);
 const updates = ref<{
   item: InstalledMod;
@@ -33,17 +41,50 @@ const picked = ref("");
 const loading = ref(false);
 const failure = ref("");
 let request = 0;
+let scanRequest = 0;
+
+function modKey(item: InstalledMod) {
+  return item.localPath
+    ? "local:" + item.localPath
+    : "package:" + (item.namespace + "/" + item.name).toLowerCase();
+}
+
+async function detectSettings() {
+  if (!mods.value.some((item) => !item.loader)) return;
+  const id = ++scanRequest;
+  scanFailed.value = false;
+  try {
+    const result = await scanModSettings(props.profileId);
+    if (id === scanRequest) availability.value = result;
+  } catch {
+    if (id === scanRequest) scanFailed.value = true;
+  }
+}
+
+function closeSettings() {
+  const item = settings.value;
+  settings.value = null;
+  if (item && availability.value[modKey(item)] === "mayGenerate") {
+    void detectSettings();
+  }
+}
 
 async function load() {
   const id = ++request;
+  scanRequest++;
   loading.value = true;
   mods.value = [];
+  availability.value = {};
+  scanFailed.value = false;
   plan.value = null;
   updates.value = null;
   failure.value = "";
   try {
     const result = await listProfileMods(props.profileId);
-    if (id === request) mods.value = result;
+    if (id === request) {
+      mods.value = result;
+      void detectSettings();
+    }
   } catch (error) {
     if (id === request) failure.value = steamErrorMessage(error);
   } finally {
@@ -56,6 +97,14 @@ watch(
   () => void load(),
   { immediate: true },
 );
+watch(
+  () => props.settingsKey,
+  () => void detectSettings(),
+);
+onBeforeUnmount(() => {
+  request++;
+  scanRequest++;
+});
 
 async function check(item: InstalledMod) {
   const id = ++request;
@@ -118,14 +167,17 @@ async function preview(
     <h3 id="installed-mods-title">已安装模组</h3>
     <p v-if="loading" class="muted" role="status">正在读取…</p>
     <p v-if="failure" class="error" role="status">{{ failure }}</p>
+    <p v-if="scanFailed" class="muted" role="status">
+      模组设置检测失败。
+      <button type="button" :disabled="busy" @click="detectSettings">
+        重试检测
+      </button>
+    </p>
     <p v-if="!loading && !failure && !mods.length" class="muted">
       当前配置没有已安装模组。
     </p>
     <ul v-if="mods.length" class="mods">
-      <li
-        v-for="item in mods"
-        :key="item.localPath ?? item.namespace + '/' + item.name"
-      >
+      <li v-for="item in mods" :key="modKey(item)">
         <div>
           <strong>{{ item.name }} {{ item.version || "版本未知" }}</strong>
           <div class="muted">
@@ -142,11 +194,14 @@ async function preview(
             ·
             {{ item.enabled ? "已启用" : "已停用" }}
           </div>
+          <small
+            v-if="availability[modKey(item)] === 'mayGenerate'"
+            class="muted"
+          >
+            设置可能在首次运行模组版后生成
+          </small>
         </div>
-        <div
-          v-if="!item.loader && (!item.local || item.version)"
-          class="mod-actions"
-        >
+        <div v-if="!item.loader" class="mod-actions">
           <button
             v-if="!item.local"
             type="button"
@@ -163,13 +218,27 @@ async function preview(
           >
             卸载
           </button>
-          <button
-            type="button"
-            :disabled="busy || loading"
-            @click="check(item)"
+          <div
+            v-if="availability[modKey(item)] || !item.local || item.version"
+            class="mod-actions-tail"
           >
-            检查更新
-          </button>
+            <button
+              v-if="availability[modKey(item)]"
+              type="button"
+              :disabled="busy || loading"
+              @click="settings = item"
+            >
+              模组设置
+            </button>
+            <button
+              type="button"
+              :class="{ 'reserved-update': item.local && !item.version }"
+              :disabled="busy || loading || (item.local && !item.version)"
+              @click="check(item)"
+            >
+              检查更新
+            </button>
+          </div>
         </div>
         <div
           v-if="
@@ -197,6 +266,14 @@ async function preview(
         </div>
       </li>
     </ul>
+    <ModSettingsForm
+      v-if="settings"
+      :item="settings"
+      :profile-id="profileId"
+      :profile-name="profileName"
+      :busy="busy"
+      @dismiss="closeSettings"
+    />
     <form
       v-if="updates && !updates.item.local && updates.versions.length"
       class="mod-actions"
@@ -296,6 +373,17 @@ async function preview(
 }
 .mods > li > div:first-child {
   min-width: 0;
+}
+.mods > li > .mod-actions {
+  margin-inline-start: auto;
+  justify-content: flex-end;
+}
+.mod-actions-tail {
+  display: flex;
+  gap: 0.5rem;
+}
+.reserved-update {
+  visibility: hidden;
 }
 .local-update-result {
   flex-basis: 100%;

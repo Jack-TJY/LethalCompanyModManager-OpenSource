@@ -37,6 +37,7 @@ const {
   busy,
   ready,
   modsKey,
+  settingsKey,
   create,
   rename,
   run,
@@ -182,14 +183,6 @@ async function refreshLog() {
         </div>
         <div class="profile-actions">
           <button
-            v-if="profile"
-            type="button"
-            :disabled="busy || launchBusy"
-            @click="editingSettings = { id: profile.id, name: profile.name }"
-          >
-            模组设置
-          </button>
-          <button
             type="button"
             :disabled="busy || launchBusy"
             @click="emit('importProfile')"
@@ -283,10 +276,13 @@ async function refreshLog() {
     />
 
     <InstalledMods
-      v-if="selected"
-      :profile-id="selected"
+      v-if="profile"
+      :key="profile.id"
+      :profile-id="profile.id"
+      :profile-name="profile.name"
       :busy="busy || launchBusy"
       :refresh-key="modsKey"
+      :settings-key="settingsKey"
       @apply="applyChange"
     />
     <section v-else class="empty-management" aria-labelledby="empty-title">
@@ -296,6 +292,14 @@ async function refreshLog() {
       </p>
     </section>
 
+    <button
+      v-if="profile"
+      type="button"
+      :disabled="busy || launchBusy"
+      @click="editingSettings = { id: profile.id, name: profile.name }"
+    >
+      高级文件编辑
+    </button>
     <div v-if="selected && !profile?.installed" class="empty-action">
       <button type="button" @click="emit('browse')">
         <UiIcon name="browse" /> 浏览模组

@@ -41,6 +41,7 @@ export function useWorkspace() {
     retry?: () => void;
   } | null>(null);
   const modsKey = ref(0);
+  const settingsKey = ref(0);
   const cleanup: UnlistenFn[] = [];
   let disposed = false;
   let listening = false;
@@ -125,6 +126,7 @@ export function useWorkspace() {
     } catch (error) {
       reportError(error, () => void loadProfiles());
     } finally {
+      if (active.kind === "launch") settingsKey.value++;
       job.value = null;
     }
   }
@@ -201,6 +203,7 @@ export function useWorkspace() {
     job,
     notice,
     modsKey,
+    settingsKey,
     profile,
     busy,
     create,
