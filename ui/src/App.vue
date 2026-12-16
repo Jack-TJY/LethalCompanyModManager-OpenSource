@@ -12,13 +12,16 @@ import {
   watch,
 } from "vue";
 import AppChrome from "./AppChrome.vue";
-import AppDialog from "./AppDialog.vue";
+import AppDialog, { openDialogs } from "./AppDialog.vue";
 import InstallDialog from "./InstallDialog.vue";
 import LocalImportDialog from "./LocalImportDialog.vue";
 import ProfilePanel from "./ProfilePanel.vue";
+import ProtocolSettings from "./ProtocolSettings.vue";
 import ShareDialog from "./ShareDialog.vue";
+import SharedLibraryPanel from "./SharedLibraryPanel.vue";
 import UiIcon from "./UiIcon.vue";
-import type { PackageRef } from "./api/catalog";
+import { catalogErrorMessage, type PackageRef } from "./api/catalog";
+import { takeProtocolRequest } from "./api/protocol";
 import {
   applyInstall,
   applyShare,
@@ -55,7 +58,7 @@ const {
   cancel,
 } = workspace;
 const CatalogPanel = defineAsyncComponent(() => import("./CatalogPanel.vue"));
-const active = ref<"manage" | "catalog">("manage");
+const active = ref<"manage" | "catalog" | "library">("manage");
 const visitedCatalog = ref(false);
 const content = ref<HTMLElement | null>(null);
 const settings = ref(false);
@@ -69,6 +72,7 @@ const localImportOpen = ref(false);
 const shareMode = ref<"export" | "import" | null>(null);
 const shareDrop = ref<string>();
 let shareDropUnlisten: UnlistenFn | undefined;
+let protocolUnlisten: UnlistenFn | undefined;
 let disposed = false;
 const localScan = shallowRef<Awaited<ReturnType<typeof scanLocalMods>>>();
 const localScanError = ref("");
@@ -76,7 +80,9 @@ let localScanSequence = 0;
 const install = shallowRef<{
   packageRef: PackageRef;
   preferred?: string;
+  libraryId?: string;
 } | null>(null);
+const pendingProtocol = shallowRef<PackageRef | null>(null);
 
 const gameReady = computed(
   () => !!game.value && game.value.vanillaStatus !== "unsupportedLoader",
@@ -150,7 +156,7 @@ const gameStatus = computed(() => {
   return gameReady.value ? "Steam 已就绪" : "未找到游戏";
 });
 
-async function navigate(panel: "manage" | "catalog") {
+async function navigate(panel: typeof active.value) {
   if (panel === active.value) return;
   if (panel === "catalog") visitedCatalog.value = true;
   active.value = panel;
@@ -231,10 +237,73 @@ function modded() {
   void run("launch", "启动模组版", () => launchModded(directory, id));
 }
 
-function openInstall(packageRef: PackageRef, preferred?: string) {
+function openInstall(
+  packageRef: PackageRef,
+  preferred?: string,
+  libraryId?: string,
+) {
   if (ready.value && !busy.value && !launchBusy.value)
-    install.value = { packageRef, preferred };
+    install.value = { packageRef, preferred, libraryId };
 }
+
+const protocolWake = ref(false);
+const readingProtocol = ref(false);
+function receiveProtocolRequest() {
+  protocolWake.value = true;
+}
+
+watch(
+  [
+    protocolWake,
+    readingProtocol,
+    pendingProtocol,
+    busy,
+    launchBusy,
+    install,
+    openDialogs,
+  ],
+  async () => {
+    if (
+      disposed ||
+      readingProtocol.value ||
+      busy.value ||
+      launchBusy.value ||
+      install.value ||
+      openDialogs.value
+    )
+      return;
+    if (pendingProtocol.value) {
+      openInstall(pendingProtocol.value);
+      pendingProtocol.value = null;
+      return;
+    }
+    if (!protocolWake.value) return;
+    protocolWake.value = false;
+    readingProtocol.value = true;
+    try {
+      const request = await takeProtocolRequest();
+      if (request && !disposed) {
+        pendingProtocol.value = request;
+        protocolWake.value = true;
+      }
+    } catch (error) {
+      if (!disposed) {
+        report("无法打开网页模组链接。" + catalogErrorMessage(error), true);
+        // A rejected link is consumed. Keep draining the remaining links.
+        if (
+          typeof error === "object" &&
+          error &&
+          "code" in error &&
+          /^(CATALOG_|PROTOCOL_)/.test(String(error.code))
+        )
+          protocolWake.value = true;
+      }
+    } finally {
+      readingProtocol.value = false;
+    }
+  },
+  { flush: "post" },
+);
 
 function confirmInstall(plan: InstallPlan) {
   const current = install.value;
@@ -246,12 +315,24 @@ function confirmInstall(plan: InstallPlan) {
     "install",
     "安装 " + current.packageRef.name + " 到「" + target.name + "」",
     () => applyInstall(plan),
-    { retry: () => openInstall(current.packageRef, plan.profileId) },
+    {
+      retry: () =>
+        openInstall(current.packageRef, plan.profileId, current.libraryId),
+    },
   );
 }
 
 onMounted(() => {
   void detect();
+  void listen("thunderstore-link-pending", receiveProtocolRequest)
+    .then((unlisten) => {
+      if (disposed) unlisten();
+      else {
+        protocolUnlisten = unlisten;
+        void receiveProtocolRequest();
+      }
+    })
+    .catch(reportError);
   void listen<string>("share-file-dropped", ({ payload }) => {
     shareDrop.value = payload;
     shareMode.value = "import";
@@ -270,6 +351,7 @@ onMounted(() => {
 onUnmounted(() => {
   disposed = true;
   shareDropUnlisten?.();
+  protocolUnlisten?.();
 });
 </script>
 
@@ -296,6 +378,15 @@ onUnmounted(() => {
             @click="navigate('catalog')"
           >
             <UiIcon name="browse" /><span>浏览模组</span>
+          </button>
+          <button
+            type="button"
+            title="共享模组库"
+            aria-label="共享模组库"
+            :aria-current="active === 'library' ? 'page' : undefined"
+            @click="navigate('library')"
+          >
+            <UiIcon name="copy" /><span>共享模组库</span>
           </button>
         </nav>
         <button
@@ -336,6 +427,12 @@ onUnmounted(() => {
           <CatalogPanel
             :can-install="ready && !busy && !launchBusy"
             @install="openInstall"
+          />
+        </div>
+        <div v-if="active === 'library'" class="page-scroll">
+          <SharedLibraryPanel
+            :busy="busy || launchBusy"
+            @install="(request, id) => openInstall(request, undefined, id)"
           />
         </div>
       </main>
@@ -410,6 +507,7 @@ onUnmounted(() => {
         选择游戏目录
       </button>
     </div>
+    <ProtocolSettings class="migration-section" />
     <section
       v-if="legacyCount || legacyError"
       class="migration-section"
@@ -437,6 +535,7 @@ onUnmounted(() => {
     :workspace="workspace"
     :package-ref="install.packageRef"
     :preferred="install.preferred"
+    :library-id="install.libraryId"
     @confirm="confirmInstall"
     @dismiss="install = null"
   />

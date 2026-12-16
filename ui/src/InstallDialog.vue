@@ -10,6 +10,7 @@ const props = defineProps<{
   workspace: Workspace;
   packageRef: PackageRef;
   preferred?: string;
+  libraryId?: string;
 }>();
 const emit = defineEmits<{ dismiss: []; confirm: [plan: InstallPlan] }>();
 const { profiles, selected, busy, create } = props.workspace;
@@ -32,10 +33,31 @@ async function loadPlan() {
   loading.value = !!profileId;
   if (!profileId) return;
   try {
-    const result = await previewInstall(profileId, props.packageRef);
+    const result = await previewInstall(
+      profileId,
+      props.packageRef,
+      props.libraryId,
+    );
     if (id === request) plan.value = result;
   } catch (failure) {
-    if (id === request) error.value = steamErrorMessage(failure);
+    if (id !== request) return;
+    const { namespace, name, version } = props.packageRef;
+    if (
+      version &&
+      failure &&
+      typeof failure === "object" &&
+      "code" in failure &&
+      failure.code === "DEPENDENCY_CONFLICT" &&
+      !("requiredBy" in failure) &&
+      "package" in failure &&
+      typeof failure.package === "string" &&
+      failure.package.toLowerCase() ===
+        [namespace, name, version].join("-").toLowerCase() &&
+      "selectedVersion" in failure &&
+      typeof failure.selectedVersion === "string"
+    ) {
+      error.value = `当前配置已安装 ${name} ${failure.selectedVersion}，不能同时安装 ${version}。升级请在「模组管理」中检查更新，保留两个版本请使用不同配置。`;
+    } else error.value = steamErrorMessage(failure);
   } finally {
     if (id === request) loading.value = false;
   }
@@ -62,6 +84,9 @@ watch(target, () => void loadPlan(), { immediate: true });
       <span class="muted"
         >{{ packageRef.namespace }} · {{ packageRef.version ?? "最新版" }}</span
       >
+    </p>
+    <p v-if="libraryId" class="muted">
+      优先复用共享库中已校验的下载包，缺失或损坏时会尝试重新下载。
     </p>
     <label v-if="profiles.length" class="dialog-field">
       <span>目标配置</span>

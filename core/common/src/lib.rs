@@ -40,6 +40,8 @@ pub enum AppError {
     ShareInvalid,
     ShareTooLarge,
     ShareIntegrityMismatch,
+    LibraryPackageInUse,
+    LibraryPackageNotFound,
     PackageLoaderUnsupported,
     PackageFileConflict,
     InstallRecoveryPending,
@@ -61,6 +63,7 @@ pub enum AppError {
     CatalogUnavailable,
     CatalogBusy,
     CatalogInvalidResponse,
+    ProtocolQueueFull,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]

@@ -366,6 +366,32 @@ fn parse_link(link: &str) -> Result<PackageRef, AppError> {
     Ok(package)
 }
 
+/// Parses the exact versioned install URI emitted by Thunderstore's web pages.
+pub fn parse_install_uri(uri: &str) -> Result<PackageRef, AppError> {
+    let invalid = AppError::CatalogInvalidLink;
+    // Split the raw URI so URL normalization cannot make foreign hosts, escapes or
+    // dot segments look like a valid install request.
+    let (scheme, route) = uri.split_once("://").ok_or(invalid)?;
+    if uri.len() > 2048 || !scheme.eq_ignore_ascii_case("ror2mm") {
+        return Err(invalid);
+    }
+    let parts: Vec<_> = route
+        .strip_suffix('/')
+        .unwrap_or(route)
+        .split('/')
+        .collect();
+    let ["v1", "install", "thunderstore.io", namespace, name, version] = parts.as_slice() else {
+        return Err(invalid);
+    };
+    let package = PackageRef {
+        namespace: (*namespace).to_owned(),
+        name: (*name).to_owned(),
+        version: Some((*version).to_owned()),
+    };
+    validate(&package)?;
+    Ok(package)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,6 +399,35 @@ mod tests {
     const CURRENT: &str = "https://thunderstore.io/c/lethal-company/p/notnotnotswipez/MoreCompany/";
     const HISTORICAL: &str =
         "https://thunderstore.io/c/lethal-company/p/notnotnotswipez/MoreCompany/v/1.13.0/";
+
+    #[test]
+    fn parses_versioned_thunderstore_install_uris_without_normalizing_input() {
+        let url = "ror2mm://v1/install/thunderstore.io/notnotnotswipez/MoreCompany/1.13.0/";
+        let request = parse_install_uri(url).unwrap();
+        assert_eq!(request.namespace, "notnotnotswipez");
+        assert_eq!(request.name, "MoreCompany");
+        assert_eq!(request.version.as_deref(), Some("1.13.0"));
+        for ignored in [
+            "https://v1/install/thunderstore.io/A/B/1.2.3/",
+            "ror2mm://v2/install/thunderstore.io/A/B/1.2.3/",
+            "ror2mm://v1/install/foreign.example/A/B/1.2.3/",
+            "ror2mm://v1/install/thunderstore.io:443/A/B/1.2.3/",
+            "ror2mm://v1/install/thunderstore.io/A/../B/1.2.3/",
+            "ror2mm://v1/install/thunderstore.io/A/%42/1.2.3/",
+            "ror2mm://v1/install/thunderstore.io/A/B/1.2.3/?q=1",
+            "ror2mm://v1/install/thunderstore.io/A/B/1.2.3#tail",
+            "ror2mm://v1/install/thunderstore.io/A/B/1.2/",
+            "ror2mm://v1/install/thunderstore.io/A/B/1.2.3/\n",
+        ] {
+            assert!(
+                matches!(
+                    parse_install_uri(ignored),
+                    Err(AppError::CatalogInvalidLink)
+                ),
+                "{ignored}"
+            );
+        }
+    }
 
     #[test]
     fn completes_truncated_listing_from_the_selected_versions_cached_metadata() {

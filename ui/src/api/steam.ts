@@ -34,6 +34,8 @@ const messages = {
     "分享文件的格式或内容无效。请使用管理器导出的 .lcmm 文件或旧版 JSON 清单。",
   SHARE_TOO_LARGE: "分享文件超过大小或条目数量上限。",
   SHARE_INTEGRITY_MISMATCH: "下载包校验值与清单不一致，配置未创建。",
+  LIBRARY_PACKAGE_IN_USE: "该模组包仍被配置引用，无法移除。",
+  LIBRARY_PACKAGE_NOT_FOUND: "找不到这个共享模组包，请刷新模组库。",
   PROFILE_INCOMPLETE: "此配置缺少安装文件，无法启动。",
   MOD_SETTING_UNAVAILABLE: "此设置文件已移除，或无法在当前配置中安全打开。",
   MOD_SETTING_READ_ONLY: "设置文件为只读，无法保存。",

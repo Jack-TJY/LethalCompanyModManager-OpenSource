@@ -167,8 +167,11 @@ pub struct ResolvedPlan {
     pub(super) loader_substitutions: BTreeSet<String>,
     #[serde(skip)]
     pub(super) baseline: Option<String>,
+    #[serde(skip)]
+    pub(super) library_digest: Option<String>,
 }
 
+#[derive(Clone)]
 pub(super) struct Metadata {
     pub(super) version: Version,
     pub(super) size: u64,
@@ -275,6 +278,7 @@ pub(super) fn plan(
         download_bytes,
         loader_substitutions: resolver.loader_substitutions,
         baseline: runtime.baseline,
+        library_digest: None,
     })
 }
 

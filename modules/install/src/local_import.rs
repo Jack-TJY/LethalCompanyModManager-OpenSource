@@ -122,8 +122,7 @@ impl Store {
         let stage = self.stage_profile(&profile)?;
         let runtime = stage.path().join("runtime");
         fs::create_dir(&runtime).map_err(|_| DATA_ERROR)?;
-        let cache = self.root.join("cache/packages");
-        packages::prune_cache(&cache, None)?;
+        let cache = crate::library::package_cache(&self.root, true)?;
         let loader = PlanPackage {
             version: Version::loader(),
             installed: false,

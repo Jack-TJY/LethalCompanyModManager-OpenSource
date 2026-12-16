@@ -1,4 +1,5 @@
 mod deployment;
+mod library;
 mod local_import;
 mod local_signatures;
 mod manage;
@@ -18,13 +19,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use lcmm_catalog::{Catalog, Detail};
+use lcmm_catalog::{Catalog, Detail, PackageRef};
 use lcmm_common::{AppError, TaskCtx};
 use lcmm_profile::ProfileFile;
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
 pub use lcmm_profile::Profile;
+pub use library::SharedLibrary;
 pub use local_import::LocalImportPlan;
 pub use manage::{ChangeKind, ChangePlan, InstalledMod, UpdateOptions};
 pub use mod_config::ModSetting;
@@ -142,7 +144,7 @@ impl Store {
             return Err(AppError::InstallPlanChanged);
         }
         self.clean_staging()?;
-        packages::install(&self.root.join("staging"), &self.runtime(id), task)
+        packages::install(&self.root, &self.runtime(id), task)
     }
 
     pub fn preview_resolved(
@@ -151,12 +153,52 @@ impl Store {
         root: Detail,
         catalog: &Catalog,
     ) -> Result<ResolvedPlan, PlanError> {
+        self.preview_with_metadata(id, root.into(), catalog)
+    }
+
+    pub fn preview_requested(
+        &self,
+        id: Uuid,
+        package: &PackageRef,
+        catalog: &Catalog,
+    ) -> Result<ResolvedPlan, PlanError> {
+        self.preview_with_metadata(id, self.package_metadata(package, catalog, false)?, catalog)
+    }
+
+    fn preview_with_metadata(
+        &self,
+        id: Uuid,
+        root: resolve::Metadata,
+        catalog: &Catalog,
+    ) -> Result<ResolvedPlan, PlanError> {
         let runtime = self.snapshot(id)?;
-        resolve::plan(id, runtime, root.into(), |package| {
-            catalog
-                .detail(package, false)
-                .map(|result| result.data.into())
+        resolve::plan(id, runtime, root, |package| {
+            self.package_metadata(package, catalog, false)
         })
+    }
+
+    fn package_metadata(
+        &self,
+        package: &PackageRef,
+        catalog: &Catalog,
+        refresh: bool,
+    ) -> Result<resolve::Metadata, AppError> {
+        if package.version.is_some()
+            && let Some(metadata) = self.cached_package_metadata(package, None)
+        {
+            return Ok(metadata);
+        }
+        catalog
+            .detail(package, refresh)
+            .map(|result| result.data.into())
+            .or_else(|error| {
+                if package.version.is_none()
+                    && matches!(error, AppError::CatalogUnavailable | AppError::CatalogBusy)
+                {
+                    return self.cached_package_metadata(package, None).ok_or(error);
+                }
+                Err(error)
+            })
     }
 
     pub fn apply_resolved(&self, plan: &ResolvedPlan, task: &TaskCtx) -> Result<(), AppError> {
@@ -214,6 +256,7 @@ impl Store {
             Err(_) => return Err(DATA_ERROR),
         }
         self.clean_staging()?;
+        let _ = self.trim_shared_library();
         deployment::recover(self, false)
     }
 
@@ -275,6 +318,20 @@ impl Store {
 
     fn runtime(&self, id: Uuid) -> PathBuf {
         self.profile_directory(id).join("runtime")
+    }
+
+    // Cold-start protocol previews race the installed-mod list and settings scan.
+    // Only retry lock acquisition for snapshots. Mutations still fail immediately.
+    fn snapshot_lock(&self) -> Result<File, AppError> {
+        for delay in [10, 20, 40, 80, 160, 320] {
+            match self.lock() {
+                Err(AppError::OperationBusy) => {
+                    std::thread::sleep(std::time::Duration::from_millis(delay))
+                }
+                result => return result,
+            }
+        }
+        self.lock()
     }
 
     fn lock(&self) -> Result<File, AppError> {
@@ -352,6 +409,30 @@ mod tests {
     use super::*;
     use lcmm_common::TaskControl;
     use std::sync::Arc;
+
+    #[test]
+    fn startup_snapshot_waits_for_short_contention_but_preserves_exclusive_writes() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::new(data.path().to_owned());
+        let profile = store.create_profile("Preview").unwrap();
+        let held = store.lock().unwrap();
+        assert!(matches!(
+            store.create_profile("Blocked"),
+            Err(AppError::OperationBusy)
+        ));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(45));
+            drop(held);
+        });
+        assert!(store.installed_mods(profile.id).unwrap().is_empty());
+        release.join().unwrap();
+        let _held = store.lock().unwrap();
+        assert!(matches!(
+            store.snapshot(profile.id),
+            Err(AppError::OperationBusy)
+        ));
+        assert_eq!(store.list_profiles().unwrap().len(), 1);
+    }
 
     #[test]
     fn startup_recovers_only_abandoned_package_downloads() {

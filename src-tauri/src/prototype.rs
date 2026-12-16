@@ -11,7 +11,7 @@ use lcmm_install::{
     ChangeKind, ChangePlan, FieldEdit, FieldKey, FormFile, FormTarget, InstallPreview,
     InstalledMod, LaunchError, LocalImportPlan, ModForm, ModTarget, PREVIEW_REVISION, PlanError,
     PresetDiff, Profile, ProfileLog, ResolvedPlan, SettingAvailability, SharedExport,
-    SharedImportPlan, Store, UpdateOptions,
+    SharedImportPlan, SharedLibrary, Store, UpdateOptions,
 };
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, async_runtime};
 use tauri_plugin_dialog::DialogExt;
@@ -129,6 +129,21 @@ pub(crate) async fn blocking<R: Send + 'static, E: From<AppError> + Send + 'stat
     async_runtime::spawn_blocking(work)
         .await
         .map_err(|_| E::from(AppError::OperationFailed))?
+}
+
+#[tauri::command]
+pub async fn shared_library_list(state: State<'_, Prototype>) -> Result<SharedLibrary, AppError> {
+    let store = state.store.clone();
+    blocking(move || store.list_shared_library()).await
+}
+
+#[tauri::command]
+pub async fn shared_library_remove(
+    state: State<'_, Prototype>,
+    id: String,
+) -> Result<(), AppError> {
+    let store = state.store.clone();
+    blocking(move || store.remove_shared_package(&id)).await
 }
 
 #[tauri::command]
@@ -604,10 +619,19 @@ pub async fn install_preview(
     profile_id: Uuid,
     package: Option<PackageRef>,
     link: Option<String>,
+    library_id: Option<String>,
 ) -> Result<InstallPreview, PlanError> {
     let store = state.store.clone();
     let catalog = catalog.inner().clone();
     let preview = blocking(move || {
+        if let Some(archive) = library_id {
+            let request = package
+                .filter(|_| link.is_none())
+                .ok_or(AppError::CatalogInvalidQuery)?;
+            return store
+                .preview_library_install(profile_id, &request, &archive, &catalog)
+                .map(InstallPreview::Resolved);
+        }
         let root = match (package, link) {
             (None, None) => {
                 return store
@@ -615,7 +639,11 @@ pub async fn install_preview(
                     .map(InstallPreview::Legacy)
                     .map_err(Into::into);
             }
-            (Some(package), None) => catalog.detail(&package, false)?.data,
+            (Some(package), None) => {
+                return store
+                    .preview_requested(profile_id, &package, &catalog)
+                    .map(InstallPreview::Resolved);
+            }
             (None, Some(link)) => catalog.resolve_link(&link, false)?.data,
             (Some(_), Some(_)) => return Err(AppError::CatalogInvalidQuery.into()),
         };

@@ -163,9 +163,7 @@ impl Store {
     ) -> Result<ChangePlan, PlanError> {
         let snapshot = self.snapshot(profile_id)?;
         build_change(profile_id, snapshot, package, kind, |package| {
-            catalog
-                .detail(package, false)
-                .map(|entry| entry.data.into())
+            self.package_metadata(package, catalog, false)
         })
     }
 
@@ -205,7 +203,7 @@ impl Store {
 
     pub(super) fn snapshot(&self, id: Uuid) -> Result<RuntimeState, AppError> {
         // Reading is stable across independent manager processes while a runtime is being published.
-        let _lock = self.lock()?;
+        let _lock = self.snapshot_lock()?;
         self.profile_file(id)?;
         let runtime = self.runtime(id);
         transaction::recover(&runtime)?;

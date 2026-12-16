@@ -74,9 +74,9 @@ struct LegacyPackage {
     sha256: String,
 }
 
-pub(super) fn state(runtime: &Path) -> Result<RuntimeState, AppError> {
+fn lock_bytes(runtime: &Path) -> Result<Option<Vec<u8>>, AppError> {
     match fs::symlink_metadata(runtime) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(RuntimeState::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Ok(metadata) if metadata.is_dir() && !is_reparse(&metadata) => {}
         _ => return Err(INCOMPLETE),
     }
@@ -91,6 +91,39 @@ pub(super) fn state(runtime: &Path) -> Result<RuntimeState, AppError> {
     if bytes.len() as u64 > MAX_LOCK_BYTES {
         return Err(INCOMPLETE);
     }
+    Ok(Some(bytes))
+}
+
+pub(super) fn archive_references(runtime: &Path) -> Result<Vec<(Version, String)>, AppError> {
+    let Some(bytes) = lock_bytes(runtime)? else {
+        return Ok(Vec::new());
+    };
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| INCOMPLETE)?;
+    if !matches!(
+        value.get("schema").and_then(serde_json::Value::as_u64),
+        Some(1..=4)
+    ) {
+        return Err(INCOMPLETE);
+    }
+    let lock: LegacyLock = serde_json::from_value(value).map_err(|_| INCOMPLETE)?;
+    if lock.source != "thunderstore" {
+        return Err(INCOMPLETE);
+    }
+    lock.packages
+        .into_iter()
+        .map(|package| {
+            if !package.version.valid() || !packages::valid_digest(&package.sha256) {
+                return Err(INCOMPLETE);
+            }
+            Ok((package.version, package.sha256))
+        })
+        .collect()
+}
+
+pub(super) fn state(runtime: &Path) -> Result<RuntimeState, AppError> {
+    let Some(bytes) = lock_bytes(runtime)? else {
+        return Ok(RuntimeState::default());
+    };
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| INCOMPLETE)?;
     let (packages, local_mods, legacy) =
         match value.get("schema").and_then(serde_json::Value::as_u64) {
@@ -227,13 +260,22 @@ pub(super) fn apply(
     let candidate = stage.path().join("runtime");
     fs::create_dir(&candidate).map_err(|_| IO)?;
     if plan.packages.iter().any(|package| !package.installed) {
-        let cache = root.join("cache/packages");
-        packages::prune_cache(&cache, None)?;
+        let cache = crate::library::package_cache(root, true)?;
         let client = packages::client()?;
         for package in plan.packages.iter().filter(|package| !package.installed) {
-            let (sha256, files) =
-                packages::stage_package(&client, package, &cache, &candidate, task)?;
             let is_root = package.version.key() == plan.root.key();
+            let expected = if is_root {
+                plan.library_digest.as_deref()
+            } else {
+                None
+            };
+            let (sha256, files) = packages::stage_package_checked(
+                &client, package, &cache, &candidate, task, expected,
+            )
+            .map_err(|error| match error {
+                AppError::ShareIntegrityMismatch => AppError::PackageInvalid,
+                other => other,
+            })?;
             let old = existing
                 .packages
                 .iter()
