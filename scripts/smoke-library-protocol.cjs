@@ -68,6 +68,13 @@ async function main() {
               entries.pop();
               return;
             case "install_preview":
+              if (arg.package.name === "Existing") {
+                throw {
+                  code: "DEPENDENCY_CONFLICT",
+                  package: "Mock-Existing-1.1.0",
+                  selectedVersion: "1.0.0",
+                };
+              }
               return {
                 revision: "123",
                 profileId: arg.profileId,
@@ -175,6 +182,13 @@ async function main() {
     );
     assert.equal(cold.profileId, "Alpha");
     assert.equal(cold.package.version, "1.0.1");
+    await click("关闭");
+    await page.evaluate(() => {
+      queue.push({ namespace: "Mock", name: "Existing", version: "1.1.0" });
+      dispatch("thunderstore-link-pending");
+    });
+    await page.getByText(/当前配置已安装 Existing 1\.0\.0/).waitFor();
+    assert.equal(await button("确认安装").count(), 0);
     await click("关闭");
     assert.equal(
       await page.evaluate(() =>

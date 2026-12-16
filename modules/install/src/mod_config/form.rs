@@ -124,7 +124,7 @@ impl Store {
     ) -> Result<BTreeMap<String, SettingAvailability>, AppError> {
         let runtime = self.runtime(id);
         let (directory, state) = {
-            let _lock = self.lock()?;
+            let _lock = self.snapshot_lock()?;
             let directory = self.mod_settings_directory(id)?;
             (directory, transaction::state(&runtime)?)
         };
@@ -147,7 +147,7 @@ impl Store {
                             .map(|path| (state.packages.len() + position, format!("local:{path}")))
                     }),
             );
-        let _lock = self.lock()?;
+        let _lock = self.snapshot_lock()?;
         self.mod_settings_directory(id)?;
         if state.baseline != transaction::state(&runtime)?.baseline {
             return Err(AppError::InstallPlanChanged);

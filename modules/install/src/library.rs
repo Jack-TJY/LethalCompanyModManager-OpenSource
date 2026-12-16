@@ -57,7 +57,7 @@ struct References {
 
 impl Store {
     pub fn list_shared_library(&self) -> Result<SharedLibrary, AppError> {
-        let _lock = self.lock()?;
+        let _lock = self.snapshot_lock()?;
         let cache = package_cache(&self.root, false)?;
         let refs = self.library_references();
         let mut library = SharedLibrary {

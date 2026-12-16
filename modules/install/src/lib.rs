@@ -320,6 +320,20 @@ impl Store {
         self.profile_directory(id).join("runtime")
     }
 
+    // Cold-start protocol previews race the installed-mod list and settings scan.
+    // Only retry lock acquisition for snapshots. Mutations still fail immediately.
+    fn snapshot_lock(&self) -> Result<File, AppError> {
+        for delay in [10, 20, 40, 80, 160, 320] {
+            match self.lock() {
+                Err(AppError::OperationBusy) => {
+                    std::thread::sleep(std::time::Duration::from_millis(delay))
+                }
+                result => return result,
+            }
+        }
+        self.lock()
+    }
+
     fn lock(&self) -> Result<File, AppError> {
         fs::create_dir_all(&self.root).map_err(|_| DATA_ERROR)?;
         let file = OpenOptions::new()
@@ -395,6 +409,30 @@ mod tests {
     use super::*;
     use lcmm_common::TaskControl;
     use std::sync::Arc;
+
+    #[test]
+    fn startup_snapshot_waits_for_short_contention_but_preserves_exclusive_writes() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::new(data.path().to_owned());
+        let profile = store.create_profile("Preview").unwrap();
+        let held = store.lock().unwrap();
+        assert!(matches!(
+            store.create_profile("Blocked"),
+            Err(AppError::OperationBusy)
+        ));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(45));
+            drop(held);
+        });
+        assert!(store.installed_mods(profile.id).unwrap().is_empty());
+        release.join().unwrap();
+        let _held = store.lock().unwrap();
+        assert!(matches!(
+            store.snapshot(profile.id),
+            Err(AppError::OperationBusy)
+        ));
+        assert_eq!(store.list_profiles().unwrap().len(), 1);
+    }
 
     #[test]
     fn startup_recovers_only_abandoned_package_downloads() {

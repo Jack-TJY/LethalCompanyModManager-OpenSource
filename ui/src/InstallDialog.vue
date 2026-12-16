@@ -40,7 +40,24 @@ async function loadPlan() {
     );
     if (id === request) plan.value = result;
   } catch (failure) {
-    if (id === request) error.value = steamErrorMessage(failure);
+    if (id !== request) return;
+    const { namespace, name, version } = props.packageRef;
+    if (
+      version &&
+      failure &&
+      typeof failure === "object" &&
+      "code" in failure &&
+      failure.code === "DEPENDENCY_CONFLICT" &&
+      !("requiredBy" in failure) &&
+      "package" in failure &&
+      typeof failure.package === "string" &&
+      failure.package.toLowerCase() ===
+        [namespace, name, version].join("-").toLowerCase() &&
+      "selectedVersion" in failure &&
+      typeof failure.selectedVersion === "string"
+    ) {
+      error.value = `当前配置已安装 ${name} ${failure.selectedVersion}，不能同时安装 ${version}。升级请在「模组管理」中检查更新，保留两个版本请使用不同配置。`;
+    } else error.value = steamErrorMessage(failure);
   } finally {
     if (id === request) loading.value = false;
   }
