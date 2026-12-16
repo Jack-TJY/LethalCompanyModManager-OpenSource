@@ -196,9 +196,7 @@ impl Store {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("lcmm"))
         {
             let (manifest, bundle) = read_archive(file)?;
-            return prepare_bundle(manifest, Some(bundle), |package| {
-                catalog.detail(package, true).map(|entry| entry.data.into())
-            });
+            return self.prepare_cached_import(manifest, Some(bundle), catalog);
         }
         let bytes = read_limited(file)?;
         self.preview_shared_import(std::str::from_utf8(&bytes).map_err(|_| INVALID)?, catalog)

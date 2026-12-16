@@ -10,6 +10,7 @@ const props = defineProps<{
   workspace: Workspace;
   packageRef: PackageRef;
   preferred?: string;
+  libraryId?: string;
 }>();
 const emit = defineEmits<{ dismiss: []; confirm: [plan: InstallPlan] }>();
 const { profiles, selected, busy, create } = props.workspace;
@@ -32,7 +33,11 @@ async function loadPlan() {
   loading.value = !!profileId;
   if (!profileId) return;
   try {
-    const result = await previewInstall(profileId, props.packageRef);
+    const result = await previewInstall(
+      profileId,
+      props.packageRef,
+      props.libraryId,
+    );
     if (id === request) plan.value = result;
   } catch (failure) {
     if (id === request) error.value = steamErrorMessage(failure);
@@ -62,6 +67,9 @@ watch(target, () => void loadPlan(), { immediate: true });
       <span class="muted"
         >{{ packageRef.namespace }} · {{ packageRef.version ?? "最新版" }}</span
       >
+    </p>
+    <p v-if="libraryId" class="muted">
+      优先复用共享库中已校验的下载包，缺失或损坏时会尝试重新下载。
     </p>
     <label v-if="profiles.length" class="dialog-field">
       <span>目标配置</span>

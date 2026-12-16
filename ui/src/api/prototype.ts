@@ -7,6 +7,24 @@ export interface Profile {
   installed: boolean;
 }
 
+export interface SharedLibraryEntry {
+  id: string;
+  source: "thunderstore";
+  namespace: string;
+  name: string;
+  version: string;
+  sha256: string;
+  bytes: number;
+  profiles: { id: string; name: string }[];
+}
+
+export interface SharedLibrary {
+  entries: SharedLibraryEntry[];
+  unknownArchives: number;
+  unknownBytes: number;
+  canRemove: boolean;
+}
+
 export interface InstallPlan {
   profileId: string;
   revision: string;
@@ -180,6 +198,10 @@ export interface TaskFinished {
 }
 
 export const listProfiles = () => invoke<Profile[]>("profile_list");
+export const listSharedLibrary = () =>
+  invoke<SharedLibrary>("shared_library_list");
+export const removeSharedPackage = (id: string) =>
+  invoke<void>("shared_library_remove", { id });
 export const previewShareExport = (profileId: string) =>
   invoke<{
     manifest: ShareManifest;
@@ -294,8 +316,16 @@ export const applyProfileChange = (plan: ChangePlan) =>
     profileId: plan.profileId,
     revision: plan.revision,
   });
-export const previewInstall = (profileId: string, packageRef: PackageRef) =>
-  invoke<InstallPlan>("install_preview", { profileId, package: packageRef });
+export const previewInstall = (
+  profileId: string,
+  packageRef: PackageRef,
+  libraryId?: string,
+) =>
+  invoke<InstallPlan>("install_preview", {
+    profileId,
+    package: packageRef,
+    libraryId,
+  });
 export const applyInstall = (plan: InstallPlan) =>
   invoke<string>("install_apply", {
     profileId: plan.profileId,

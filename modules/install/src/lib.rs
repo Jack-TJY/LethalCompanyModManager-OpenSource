@@ -1,4 +1,5 @@
 mod deployment;
+mod library;
 mod local_import;
 mod local_signatures;
 mod manage;
@@ -18,13 +19,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use lcmm_catalog::{Catalog, Detail};
+use lcmm_catalog::{Catalog, Detail, PackageRef};
 use lcmm_common::{AppError, TaskCtx};
 use lcmm_profile::ProfileFile;
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
 pub use lcmm_profile::Profile;
+pub use library::SharedLibrary;
 pub use local_import::LocalImportPlan;
 pub use manage::{ChangeKind, ChangePlan, InstalledMod, UpdateOptions};
 pub use mod_config::ModSetting;
@@ -142,7 +144,7 @@ impl Store {
             return Err(AppError::InstallPlanChanged);
         }
         self.clean_staging()?;
-        packages::install(&self.root.join("staging"), &self.runtime(id), task)
+        packages::install(&self.root, &self.runtime(id), task)
     }
 
     pub fn preview_resolved(
@@ -151,12 +153,52 @@ impl Store {
         root: Detail,
         catalog: &Catalog,
     ) -> Result<ResolvedPlan, PlanError> {
+        self.preview_with_metadata(id, root.into(), catalog)
+    }
+
+    pub fn preview_requested(
+        &self,
+        id: Uuid,
+        package: &PackageRef,
+        catalog: &Catalog,
+    ) -> Result<ResolvedPlan, PlanError> {
+        self.preview_with_metadata(id, self.package_metadata(package, catalog, false)?, catalog)
+    }
+
+    fn preview_with_metadata(
+        &self,
+        id: Uuid,
+        root: resolve::Metadata,
+        catalog: &Catalog,
+    ) -> Result<ResolvedPlan, PlanError> {
         let runtime = self.snapshot(id)?;
-        resolve::plan(id, runtime, root.into(), |package| {
-            catalog
-                .detail(package, false)
-                .map(|result| result.data.into())
+        resolve::plan(id, runtime, root, |package| {
+            self.package_metadata(package, catalog, false)
         })
+    }
+
+    fn package_metadata(
+        &self,
+        package: &PackageRef,
+        catalog: &Catalog,
+        refresh: bool,
+    ) -> Result<resolve::Metadata, AppError> {
+        if package.version.is_some()
+            && let Some(metadata) = self.cached_package_metadata(package, None)
+        {
+            return Ok(metadata);
+        }
+        catalog
+            .detail(package, refresh)
+            .map(|result| result.data.into())
+            .or_else(|error| {
+                if package.version.is_none()
+                    && matches!(error, AppError::CatalogUnavailable | AppError::CatalogBusy)
+                {
+                    return self.cached_package_metadata(package, None).ok_or(error);
+                }
+                Err(error)
+            })
     }
 
     pub fn apply_resolved(&self, plan: &ResolvedPlan, task: &TaskCtx) -> Result<(), AppError> {
@@ -214,6 +256,7 @@ impl Store {
             Err(_) => return Err(DATA_ERROR),
         }
         self.clean_staging()?;
+        let _ = self.trim_shared_library();
         deployment::recover(self, false)
     }
 

@@ -57,6 +57,8 @@ fn main() -> ExitCode {
             prototype::profile_create,
             prototype::profile_rename,
             prototype::profile_list,
+            prototype::shared_library_list,
+            prototype::shared_library_remove,
             prototype::profile_log,
             prototype::profile_copy,
             prototype::profile_delete,

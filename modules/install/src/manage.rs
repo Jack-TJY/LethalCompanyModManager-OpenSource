@@ -163,9 +163,7 @@ impl Store {
     ) -> Result<ChangePlan, PlanError> {
         let snapshot = self.snapshot(profile_id)?;
         build_change(profile_id, snapshot, package, kind, |package| {
-            catalog
-                .detail(package, false)
-                .map(|entry| entry.data.into())
+            self.package_metadata(package, catalog, false)
         })
     }
 

@@ -74,7 +74,27 @@ impl Store {
         text: &str,
         catalog: &Catalog,
     ) -> Result<SharedImportPlan, PlanError> {
-        prepare(Manifest::decode(text)?, |package| {
+        self.prepare_cached_import(Manifest::decode(text)?, None, catalog)
+    }
+
+    fn prepare_cached_import(
+        &self,
+        manifest: Manifest,
+        bundle: Option<bundle::Snapshot>,
+        catalog: &Catalog,
+    ) -> Result<SharedImportPlan, PlanError> {
+        let digests: BTreeMap<_, _> = manifest
+            .packages
+            .iter()
+            .map(|entry| (shared_version(entry).key(), entry.sha256.clone()))
+            .collect();
+        prepare_bundle(manifest, bundle, |package| {
+            let key = format!("{}/{}", package.namespace, package.name).to_ascii_lowercase();
+            if let Some(metadata) =
+                self.cached_package_metadata(package, digests.get(&key).map(String::as_str))
+            {
+                return Ok(metadata);
+            }
             catalog.detail(package, true).map(|entry| entry.data.into())
         })
     }
@@ -95,8 +115,7 @@ impl Store {
         if plan.manifest.loader.is_some() {
             let runtime = stage.path().join("runtime");
             fs::create_dir(&runtime).map_err(|_| DATA_ERROR)?;
-            let cache = self.root.join("cache/packages");
-            packages::prune_cache(&cache, None)?;
+            let cache = crate::library::package_cache(&self.root, true)?;
             let client = packages::client()?;
             let receipts: BTreeMap<_, _> = plan
                 .manifest
@@ -322,6 +341,7 @@ fn shared_version(entry: &Package) -> Version {
     }
 }
 
+#[cfg(test)]
 fn prepare(
     manifest: Manifest,
     lookup: impl FnMut(&lcmm_catalog::PackageRef) -> Result<Metadata, AppError>,

@@ -5,6 +5,7 @@
 3. 游戏继续通过 Steam 安装和启动。打开「游戏设置」可重新检测，或选择 Steam 中《致命公司》的本地游戏目录。
 4. 如果用过旧版，可在「游戏设置」里选择「迁移旧配置」。已有同 ID 的配置会保留，旧版配置与文件也会保留。
 5. 安装或启动中途退出后，从原目录重新打开管理器以完成恢复。检测到手动安装的加载器有冲突时，请按界面提示检查游戏目录。
+6. 从「共享模组库」选择版本，点「安装到配置」并确认目标。已有的下载包经校验后可复用。移除未引用的包只会清理下载缓存。
 
 本工具使用系统 Microsoft Edge WebView2 Runtime。若缺失，请从微软下载安装 Evergreen Runtime。
 https://developer.microsoft.com/microsoft-edge/webview2/#download-section

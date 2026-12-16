@@ -40,6 +40,8 @@ pub enum AppError {
     ShareInvalid,
     ShareTooLarge,
     ShareIntegrityMismatch,
+    LibraryPackageInUse,
+    LibraryPackageNotFound,
     PackageLoaderUnsupported,
     PackageFileConflict,
     InstallRecoveryPending,

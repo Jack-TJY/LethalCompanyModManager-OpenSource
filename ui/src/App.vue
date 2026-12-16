@@ -17,6 +17,7 @@ import InstallDialog from "./InstallDialog.vue";
 import LocalImportDialog from "./LocalImportDialog.vue";
 import ProfilePanel from "./ProfilePanel.vue";
 import ShareDialog from "./ShareDialog.vue";
+import SharedLibraryPanel from "./SharedLibraryPanel.vue";
 import UiIcon from "./UiIcon.vue";
 import type { PackageRef } from "./api/catalog";
 import {
@@ -55,7 +56,7 @@ const {
   cancel,
 } = workspace;
 const CatalogPanel = defineAsyncComponent(() => import("./CatalogPanel.vue"));
-const active = ref<"manage" | "catalog">("manage");
+const active = ref<"manage" | "catalog" | "library">("manage");
 const visitedCatalog = ref(false);
 const content = ref<HTMLElement | null>(null);
 const settings = ref(false);
@@ -76,6 +77,7 @@ let localScanSequence = 0;
 const install = shallowRef<{
   packageRef: PackageRef;
   preferred?: string;
+  libraryId?: string;
 } | null>(null);
 
 const gameReady = computed(
@@ -150,7 +152,7 @@ const gameStatus = computed(() => {
   return gameReady.value ? "Steam 已就绪" : "未找到游戏";
 });
 
-async function navigate(panel: "manage" | "catalog") {
+async function navigate(panel: typeof active.value) {
   if (panel === active.value) return;
   if (panel === "catalog") visitedCatalog.value = true;
   active.value = panel;
@@ -231,9 +233,13 @@ function modded() {
   void run("launch", "启动模组版", () => launchModded(directory, id));
 }
 
-function openInstall(packageRef: PackageRef, preferred?: string) {
+function openInstall(
+  packageRef: PackageRef,
+  preferred?: string,
+  libraryId?: string,
+) {
   if (ready.value && !busy.value && !launchBusy.value)
-    install.value = { packageRef, preferred };
+    install.value = { packageRef, preferred, libraryId };
 }
 
 function confirmInstall(plan: InstallPlan) {
@@ -246,7 +252,10 @@ function confirmInstall(plan: InstallPlan) {
     "install",
     "安装 " + current.packageRef.name + " 到「" + target.name + "」",
     () => applyInstall(plan),
-    { retry: () => openInstall(current.packageRef, plan.profileId) },
+    {
+      retry: () =>
+        openInstall(current.packageRef, plan.profileId, current.libraryId),
+    },
   );
 }
 
@@ -297,6 +306,15 @@ onUnmounted(() => {
           >
             <UiIcon name="browse" /><span>浏览模组</span>
           </button>
+          <button
+            type="button"
+            title="共享模组库"
+            aria-label="共享模组库"
+            :aria-current="active === 'library' ? 'page' : undefined"
+            @click="navigate('library')"
+          >
+            <UiIcon name="copy" /><span>共享模组库</span>
+          </button>
         </nav>
         <button
           type="button"
@@ -336,6 +354,12 @@ onUnmounted(() => {
           <CatalogPanel
             :can-install="ready && !busy && !launchBusy"
             @install="openInstall"
+          />
+        </div>
+        <div v-if="active === 'library'" class="page-scroll">
+          <SharedLibraryPanel
+            :busy="busy || launchBusy"
+            @install="(request, id) => openInstall(request, undefined, id)"
           />
         </div>
       </main>
@@ -437,6 +461,7 @@ onUnmounted(() => {
     :workspace="workspace"
     :package-ref="install.packageRef"
     :preferred="install.preferred"
+    :library-id="install.libraryId"
     @confirm="confirmInstall"
     @dismiss="install = null"
   />

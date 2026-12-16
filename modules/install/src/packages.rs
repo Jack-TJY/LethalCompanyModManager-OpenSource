@@ -1,11 +1,12 @@
 use std::{
     collections::HashSet,
-    fs::{self, File},
-    io::{self, Read, Write},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, Write},
     path::Path,
     time::{Duration, Instant},
 };
 
+use lcmm_catalog::Dependency;
 use lcmm_common::{AppError, Stage, TaskCtx};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -13,8 +14,8 @@ use uuid::Uuid;
 use zip::ZipArchive;
 
 use crate::{
-    PLUGIN, PRELOADER, Profile, deployment, profile_delete,
-    resolve::{PlanPackage, Version},
+    PLUGIN, PRELOADER, Profile, deployment, library, profile_delete,
+    resolve::{Metadata, PlanPackage, Version},
     write_json,
 };
 
@@ -23,7 +24,6 @@ pub const PROXY_SHA: &str = "8c6cdbc38836dee87e3368f5de1994d7c0ccebf29e4ce7aba3c
 pub const PROXY_SOURCE: &str = "bootstrap/winhttp.dll";
 const MAX_DOWNLOAD: u64 = 500 * 1024 * 1024;
 const MAX_EXTRACTED: u64 = MAX_DOWNLOAD;
-const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 const PENDING_PACKAGE_PREFIX: &str = "pending-package-";
 const BAD: AppError = AppError::PackageInvalid;
 const IO: AppError = AppError::DataUnavailable;
@@ -90,37 +90,33 @@ pub(super) fn plan(profile: Profile) -> InstallPlan {
     }
 }
 
-pub(super) fn install(staging: &Path, runtime: &Path, task: &TaskCtx) -> Result<(), AppError> {
+pub(super) fn install(root: &Path, runtime: &Path, task: &TaskCtx) -> Result<(), AppError> {
     task.check_cancelled()?;
     let stage = tempfile::Builder::new()
         .prefix("install-")
-        .tempdir_in(staging)
+        .tempdir_in(root.join("staging"))
         .map_err(|_| IO)?;
     let candidate = stage.path().join("runtime");
     fs::create_dir(&candidate).map_err(|_| IO)?;
+    let cache = library::package_cache(root, true)?;
     let client = client()?;
 
     for package in PACKAGES {
-        let archive = stage.path().join(format!("{}.zip", package.name));
-        let mut output = File::create_new(&archive).map_err(|_| IO)?;
-        if download(&client, &package.version(), &mut output, task)? != package.sha256 {
-            return Err(BAD);
-        }
-        drop(output);
-        let dependencies: Vec<_> = package
-            .dependencies
-            .iter()
-            .map(|item| item.to_string())
-            .collect();
-        task.progress(Stage::Extracting, 0, None, true);
-        extract(
-            &package.version(),
-            &dependencies,
-            &archive,
-            &candidate,
-            task,
-            true,
-        )?;
+        let planned = PlanPackage {
+            version: package.version(),
+            installed: false,
+            enabled: true,
+            size: 0,
+            required_by: Default::default(),
+            dependencies: package
+                .dependencies
+                .iter()
+                .map(|item| item.to_string())
+                .collect(),
+        };
+        stage_with_download(&planned, &cache, &candidate, task, None, true, |output| {
+            download(&client, &planned.version, output, task)
+        })?;
     }
     if !candidate.join(PRELOADER).is_file()
         || !candidate.join(PLUGIN).is_file()
@@ -186,52 +182,55 @@ pub(super) fn stage_package_checked(
     task: &TaskCtx,
     locked_digest: Option<&str>,
 ) -> Result<(String, Vec<String>), AppError> {
+    stage_with_download(
+        package,
+        cache,
+        runtime,
+        task,
+        locked_digest,
+        false,
+        |output| download(client, &package.version, output, task),
+    )
+}
+
+fn stage_with_download(
+    package: &PlanPackage,
+    cache: &Path,
+    runtime: &Path,
+    task: &TaskCtx,
+    locked_digest: Option<&str>,
+    prototype: bool,
+    fetch: impl FnOnce(&mut File) -> Result<String, AppError>,
+) -> Result<(String, Vec<String>), AppError> {
     let version = &package.version;
-    let expected = PACKAGES
-        .iter()
-        .find(|pinned| {
-            let pinned = pinned.version();
-            pinned.key() == version.key() && pinned.version == version.version
-        })
-        .map(|pinned| pinned.sha256);
+    let expected = pinned_digest(version);
     if expected
         .zip(locked_digest)
-        .is_some_and(|(pinned, locked)| pinned != locked)
+        .is_some_and(|(pinned, locked)| !pinned.eq_ignore_ascii_case(locked))
     {
         return Err(AppError::ShareIntegrityMismatch);
     }
     let expected = expected.or(locked_digest);
-    let key = hash_name(version);
-    let prefix = format!("{key}-");
-    for entry in fs::read_dir(cache).map_err(|_| IO)? {
-        task.check_cancelled()?;
-        let entry = entry.map_err(|_| IO)?;
-        let name = entry.file_name();
-        let Some(digest) = name
-            .to_str()
-            .and_then(|name| name.strip_prefix(&prefix)?.strip_suffix(".zip"))
-            .filter(|digest| valid_digest(digest))
-        else {
-            continue;
-        };
-        let path = entry.path();
-        if !entry.file_type().map_err(|_| IO)?.is_file()
-            || expected.is_some_and(|expected| expected != digest)
-            || archive_digest(&path, task)?.as_deref() != Some(digest)
-        {
-            continue;
-        }
+    if let Some((archive, file)) = verified_archive(cache, version, expected, Some(task))? {
         task.progress(Stage::Extracting, 0, None, true);
-        let files = extract(version, &package.dependencies, &path, runtime, task, false)?;
-        return Ok((digest.to_owned(), files));
+        let files = extract_file(
+            version,
+            &package.dependencies,
+            file,
+            runtime,
+            task,
+            prototype,
+        )?;
+        let _ = library::remember(cache, version, archive.digest());
+        return Ok((archive.digest().to_owned(), files));
     }
 
     let mut pending = tempfile::Builder::new()
         .prefix(PENDING_PACKAGE_PREFIX)
         .tempfile_in(cache)
         .map_err(|_| IO)?;
-    let digest = download(client, version, pending.as_file_mut(), task)?;
-    if expected.is_some_and(|expected| expected != digest) {
+    let digest = fetch(pending.as_file_mut())?;
+    if expected.is_some_and(|expected| !expected.eq_ignore_ascii_case(&digest)) {
         return Err(if locked_digest.is_some() {
             AppError::ShareIntegrityMismatch
         } else {
@@ -240,25 +239,21 @@ pub(super) fn stage_package_checked(
     }
     pending.as_file().sync_all().map_err(|_| IO)?;
     task.progress(Stage::Extracting, 0, None, true);
-    let files = extract(
+    let files = extract_file(
         version,
         &package.dependencies,
-        pending.path(),
+        pending.reopen().map_err(|_| IO)?,
         runtime,
         task,
-        false,
+        prototype,
     )?;
-    // An archive larger than the whole cache can still be installed from staging.
-    if pending.as_file().metadata().map_err(|_| IO)?.len() > MAX_CACHE_BYTES {
-        return Ok((digest, files));
-    }
-    let destination = cache.join(format!("{prefix}{digest}.zip"));
+    let destination = cache.join(format!("{}.zip", library::archive_key(version, &digest)));
     pending.persist(&destination).map_err(|_| IO)?;
-    prune_cache(cache, Some(&destination))?;
+    let _ = library::remember(cache, version, &digest);
     Ok((digest, files))
 }
 
-fn hash_name(package: &Version) -> String {
+pub(super) fn hash_name(package: &Version) -> String {
     hex::encode(Sha256::digest(package.full_name().to_ascii_lowercase()))
 }
 
@@ -266,8 +261,130 @@ pub(super) fn valid_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn archive_digest(path: &Path, task: &TaskCtx) -> Result<Option<String>, AppError> {
-    let mut file = File::open(path).map_err(|_| IO)?;
+fn pinned_digest(version: &Version) -> Option<&'static str> {
+    PACKAGES
+        .iter()
+        .find(|pinned| {
+            let pinned = pinned.version();
+            pinned.key() == version.key() && pinned.version == version.version
+        })
+        .map(|pinned| pinned.sha256)
+}
+
+fn open_archive(path: &Path) -> Result<File, AppError> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT keeps archived packages inside the managed cache.
+        options.custom_flags(0x0020_0000);
+    }
+    if !fs::symlink_metadata(path)
+        .is_ok_and(|info| info.is_file() && !deployment::is_reparse(&info))
+    {
+        return Err(IO);
+    }
+    let file = options.open(path).map_err(|_| IO)?;
+    let metadata = file.metadata().map_err(|_| IO)?;
+    if !metadata.is_file() || deployment::is_reparse(&metadata) || metadata.len() > MAX_DOWNLOAD {
+        return Err(BAD);
+    }
+    Ok(file)
+}
+
+fn verified_archive(
+    cache: &Path,
+    version: &Version,
+    expected: Option<&str>,
+    task: Option<&TaskCtx>,
+) -> Result<Option<(library::Archive, File)>, AppError> {
+    if expected.is_some_and(|digest| !valid_digest(digest)) {
+        return Ok(None);
+    }
+    let mut candidates: Vec<_> = if let Some(digest) = expected {
+        library::Archive::from_path(
+            cache.join(format!("{}.zip", library::archive_key(version, digest))),
+        )
+        .into_iter()
+        .collect()
+    } else {
+        let prefix = format!("{}-", hash_name(version));
+        library::archives(cache)?
+            .into_iter()
+            .filter(|archive| archive.id.starts_with(&prefix))
+            .collect()
+    };
+    candidates.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    for archive in candidates {
+        if let Some(task) = task {
+            task.check_cancelled()?;
+        }
+        let Ok(mut file) = open_archive(&archive.path) else {
+            continue;
+        };
+        match archive_digest(&mut file, task) {
+            Ok(Some(digest)) if digest == archive.digest() => {
+                file.rewind().map_err(|_| IO)?;
+                return Ok(Some((archive, file)));
+            }
+            Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+            _ => continue,
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn cached_metadata(
+    cache: &Path,
+    version: &Version,
+    expected: Option<&str>,
+) -> Option<Metadata> {
+    let pinned = pinned_digest(version);
+    if pinned
+        .zip(expected)
+        .is_some_and(|(pin, expected)| !pin.eq_ignore_ascii_case(expected))
+    {
+        return None;
+    }
+    let (_, file) = verified_archive(cache, version, pinned.or(expected), None).ok()??;
+    let mut zip = ZipArchive::new(file).ok()?;
+    let manifest = archive_manifest(&mut zip).ok()?;
+    if !manifest_matches(&manifest, version) {
+        return None;
+    }
+    let dependencies = manifest
+        .dependencies
+        .iter()
+        .map(|dep| {
+            let dep = Version::parse(dep)?;
+            Some(Dependency {
+                namespace: dep.namespace,
+                name: dep.name,
+                version_number: dep.version,
+                is_unavailable: false,
+            })
+        })
+        .collect::<Option<_>>()?;
+    Some(Metadata {
+        version: version.clone(),
+        size: 0,
+        dependencies,
+    })
+}
+
+pub(super) fn archive_manifest_identity(path: &Path) -> Option<Version> {
+    let mut zip = ZipArchive::new(open_archive(path).ok()?).ok()?;
+    let manifest = archive_manifest(&mut zip).ok()?;
+    let version = Version {
+        namespace: manifest.namespace?,
+        name: manifest.name,
+        version: manifest.version_number,
+    };
+    version.valid().then_some(version)
+}
+
+fn archive_digest(file: &mut File, task: Option<&TaskCtx>) -> Result<Option<String>, AppError> {
     if file.metadata().map_err(|_| IO)?.len() > MAX_DOWNLOAD {
         return Ok(None);
     }
@@ -275,7 +392,9 @@ fn archive_digest(path: &Path, task: &TaskCtx) -> Result<Option<String>, AppErro
     let mut buffer = [0; 32 * 1024];
     let mut bytes = 0;
     loop {
-        task.check_cancelled()?;
+        if let Some(task) = task {
+            task.check_cancelled()?;
+        }
         let read = file.read(&mut buffer).map_err(|_| IO)?;
         if read == 0 {
             return Ok(Some(hex::encode(hash.finalize())));
@@ -320,45 +439,6 @@ fn remove_pending_download(entry: &fs::DirEntry) -> io::Result<bool> {
     }
     fs::remove_file(entry.path())?;
     Ok(true)
-}
-
-pub(super) fn prune_cache(cache: &Path, keep: Option<&Path>) -> Result<(), AppError> {
-    fs::create_dir_all(cache).map_err(|_| IO)?;
-    let mut entries = Vec::new();
-    let mut total = 0u64;
-    for entry in fs::read_dir(cache).map_err(|_| IO)? {
-        let entry = entry.map_err(|_| IO)?;
-        if remove_pending_download(&entry).map_err(|_| IO)? {
-            continue;
-        }
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if !entry.file_type().map_err(|_| IO)?.is_file() {
-            continue;
-        }
-        if name
-            .strip_suffix(".zip")
-            .and_then(|name| name.split_once('-'))
-            .is_some_and(|(key, digest)| valid_digest(key) && valid_digest(digest))
-        {
-            let metadata = entry.metadata().map_err(|_| IO)?;
-            total = total.saturating_add(metadata.len());
-            if keep != Some(entry.path().as_path()) {
-                entries.push((metadata.modified().ok(), metadata.len(), entry.path()));
-            }
-        }
-    }
-    entries.sort_unstable();
-    for (_, size, path) in entries {
-        if total <= MAX_CACHE_BYTES {
-            break;
-        }
-        fs::remove_file(path).map_err(|_| IO)?;
-        total -= size;
-    }
-    Ok(())
 }
 
 fn download(
@@ -425,6 +505,7 @@ fn transfer(
     Ok(hex::encode(hash.finalize()))
 }
 
+#[cfg(test)]
 fn extract(
     package: &Version,
     dependencies: &[String],
@@ -433,35 +514,58 @@ fn extract(
     task: &TaskCtx,
     prototype: bool,
 ) -> Result<Vec<String>, AppError> {
-    let mut zip = ZipArchive::new(File::open(archive).map_err(|_| IO)?).map_err(|_| BAD)?;
+    extract_file(
+        package,
+        dependencies,
+        File::open(archive).map_err(|_| IO)?,
+        runtime,
+        task,
+        prototype,
+    )
+}
+
+fn archive_manifest(zip: &mut ZipArchive<File>) -> Result<Manifest, AppError> {
     if zip.len() > 1024 {
         return Err(BAD);
     }
-    let manifest: Manifest;
-    {
-        let entry = zip.by_name("manifest.json").map_err(|_| BAD)?;
-        if entry.size() > 8192 || !entry.is_file() {
-            return Err(BAD);
-        }
-        let mut bytes = Vec::new();
-        entry.take(8193).read_to_end(&mut bytes).map_err(|_| BAD)?;
-        if bytes.len() > 8192 {
-            return Err(BAD);
-        }
-        let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-        manifest = serde_json::from_slice(json).map_err(|_| BAD)?;
+    let entry = zip.by_name("manifest.json").map_err(|_| BAD)?;
+    if entry.size() > 8192 || !entry.is_file() {
+        return Err(BAD);
     }
+    let mut bytes = Vec::new();
+    entry.take(8193).read_to_end(&mut bytes).map_err(|_| BAD)?;
+    if bytes.len() > 8192 {
+        return Err(BAD);
+    }
+    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    serde_json::from_slice(json).map_err(|_| BAD)
+}
+
+fn manifest_matches(manifest: &Manifest, package: &Version) -> bool {
+    manifest
+        .namespace
+        .as_ref()
+        .is_none_or(|namespace| namespace.eq_ignore_ascii_case(&package.namespace))
+        && manifest.name.eq_ignore_ascii_case(&package.name)
+        && manifest.version_number == package.version
+}
+
+fn extract_file(
+    package: &Version,
+    dependencies: &[String],
+    archive: File,
+    runtime: &Path,
+    task: &TaskCtx,
+    prototype: bool,
+) -> Result<Vec<String>, AppError> {
+    let mut zip = ZipArchive::new(archive).map_err(|_| BAD)?;
+    let manifest = archive_manifest(&mut zip)?;
     let normalized = |deps: &[String]| {
         deps.iter()
             .map(|item| item.to_ascii_lowercase())
             .collect::<HashSet<_>>()
     };
-    if manifest
-        .namespace
-        .as_ref()
-        .is_some_and(|namespace| !namespace.eq_ignore_ascii_case(&package.namespace))
-        || !manifest.name.eq_ignore_ascii_case(&package.name)
-        || manifest.version_number != package.version
+    if !manifest_matches(&manifest, package)
         || normalized(&manifest.dependencies) != normalized(dependencies)
     {
         return Err(BAD);
@@ -695,6 +799,91 @@ mod tests {
             name: "Sample".into(),
             version: "1.0.0".into(),
         }
+    }
+
+    #[test]
+    fn reuses_exact_archives_offline_and_fetches_again_after_corruption() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = library::package_cache(temp.path(), true).unwrap();
+        let downloads = std::cell::Cell::new(0);
+        let task = sample_task();
+        for version in ["1.0.0", "2.0.0"] {
+            let plan = PlanPackage {
+                version: Version {
+                    version: version.into(),
+                    ..sample_version()
+                },
+                installed: false,
+                enabled: true,
+                size: 0,
+                required_by: Default::default(),
+                dependencies: Vec::new(),
+            };
+            let manifest =
+                format!(r#"{{"name":"Sample","version_number":"{version}","dependencies":[]}}"#);
+            let zip = sample_zip(manifest.as_bytes(), &["sample.dll"]);
+            let bytes = fs::read(zip.path()).unwrap();
+            let digest = hex::encode(Sha256::digest(&bytes));
+            let fetch = |out: &mut File| {
+                downloads.set(downloads.get() + 1);
+                out.write_all(&bytes).unwrap();
+                Ok(digest.clone())
+            };
+            let first = tempfile::tempdir_in(temp.path()).unwrap();
+            stage_with_download(
+                &plan,
+                &cache,
+                first.path(),
+                &task,
+                Some(&digest),
+                false,
+                fetch,
+            )
+            .unwrap();
+            let second = tempfile::tempdir_in(temp.path()).unwrap();
+            let (_, files) = stage_with_download(
+                &plan,
+                &cache,
+                second.path(),
+                &task,
+                Some(&digest),
+                false,
+                |_| panic!("verified archives must work offline"),
+            )
+            .unwrap();
+            assert_eq!(
+                fs::read(second.path().join(&files[0])).unwrap(),
+                b"sample data"
+            );
+            assert_eq!(
+                cached_metadata(&cache, &plan.version, Some(&digest))
+                    .unwrap()
+                    .size,
+                0
+            );
+            let path = cache.join(format!(
+                "{}.zip",
+                library::archive_key(&plan.version, &digest)
+            ));
+            if version == "1.0.0" {
+                fs::write(&path, b"broken archive").unwrap();
+                assert!(cached_metadata(&cache, &plan.version, Some(&digest)).is_none());
+                let repaired = tempfile::tempdir_in(temp.path()).unwrap();
+                stage_with_download(
+                    &plan,
+                    &cache,
+                    repaired.path(),
+                    &task,
+                    Some(&digest),
+                    false,
+                    fetch,
+                )
+                .unwrap();
+                assert_eq!(fs::read(path).unwrap(), bytes);
+            }
+        }
+        assert_eq!(downloads.get(), 3);
+        assert_eq!(library::archives(&cache).unwrap().len(), 2);
     }
 
     #[test]
