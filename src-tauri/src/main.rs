@@ -6,6 +6,7 @@ use tauri::{DragDropEvent, Emitter, Manager, WebviewWindowBuilder, WindowEvent};
 
 mod catalog;
 mod portable;
+mod protocol;
 mod prototype;
 mod steam;
 mod window;
@@ -23,7 +24,41 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let result = tauri::Builder::default()
+    let activation = protocol::Activation::default();
+    activation.receive(std::env::args_os().skip(1));
+    let context = tauri::generate_context!();
+    let builder = tauri::Builder::default().manage(activation);
+    #[cfg(windows)]
+    let (context, builder) = {
+        use sha2::{Digest, Sha256};
+
+        let Ok(directory) = data.canonicalize() else {
+            portable::startup_error("无法识别管理器的 data 文件夹。");
+            return ExitCode::FAILURE;
+        };
+        let mut context = context;
+        // Keep the single-instance boundary aligned with each portable data directory.
+        let suffix = format!(
+            ".{}",
+            hex::encode(Sha256::digest(directory.as_os_str().as_encoded_bytes()))
+        );
+        context.config_mut().identifier.push_str(&suffix);
+        let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            let received = app
+                .state::<protocol::Activation>()
+                .receive(args.into_iter().skip(1));
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            if received {
+                let _ = app.emit("thunderstore-link-pending", ());
+            }
+        }));
+        (context, builder)
+    };
+    let result = builder
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let webview = data.join("webview");
@@ -85,6 +120,9 @@ fn main() -> ExitCode {
             prototype::install_preview,
             prototype::install_apply,
             prototype::task_cancel,
+            protocol::protocol_take,
+            protocol::protocol_status,
+            protocol::protocol_set_enabled,
             catalog::catalog_categories,
             catalog::catalog_search,
             catalog::catalog_detail,
@@ -92,7 +130,7 @@ fn main() -> ExitCode {
             catalog::catalog_versions,
             catalog::catalog_cover
         ])
-        .run(tauri::generate_context!());
+        .run(context);
     if result.is_err() {
         portable::startup_error(
             "无法打开管理器窗口。请关闭其他从此目录运行的管理器，检查 data 文件夹的写入权限和 WebView2 Runtime 后重试。",

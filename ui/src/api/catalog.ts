@@ -101,6 +101,7 @@ const messages: Record<string, string> = {
   CATALOG_UNAVAILABLE: "暂时无法连接 Thunderstore，也没有这项查询的缓存。",
   CATALOG_BUSY: "Thunderstore 请求过多，请稍后重试。",
   CATALOG_INVALID_RESPONSE: "Thunderstore 返回的数据无法读取，请稍后重试。",
+  PROTOCOL_QUEUE_FULL: "待处理的网页链接过多，请稍后重新点击未打开的模组。",
 };
 
 export function catalogErrorMessage(error: unknown): string {

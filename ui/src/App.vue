@@ -12,14 +12,16 @@ import {
   watch,
 } from "vue";
 import AppChrome from "./AppChrome.vue";
-import AppDialog from "./AppDialog.vue";
+import AppDialog, { openDialogs } from "./AppDialog.vue";
 import InstallDialog from "./InstallDialog.vue";
 import LocalImportDialog from "./LocalImportDialog.vue";
 import ProfilePanel from "./ProfilePanel.vue";
+import ProtocolSettings from "./ProtocolSettings.vue";
 import ShareDialog from "./ShareDialog.vue";
 import SharedLibraryPanel from "./SharedLibraryPanel.vue";
 import UiIcon from "./UiIcon.vue";
-import type { PackageRef } from "./api/catalog";
+import { catalogErrorMessage, type PackageRef } from "./api/catalog";
+import { takeProtocolRequest } from "./api/protocol";
 import {
   applyInstall,
   applyShare,
@@ -70,6 +72,7 @@ const localImportOpen = ref(false);
 const shareMode = ref<"export" | "import" | null>(null);
 const shareDrop = ref<string>();
 let shareDropUnlisten: UnlistenFn | undefined;
+let protocolUnlisten: UnlistenFn | undefined;
 let disposed = false;
 const localScan = shallowRef<Awaited<ReturnType<typeof scanLocalMods>>>();
 const localScanError = ref("");
@@ -79,6 +82,7 @@ const install = shallowRef<{
   preferred?: string;
   libraryId?: string;
 } | null>(null);
+const pendingProtocol = shallowRef<PackageRef | null>(null);
 
 const gameReady = computed(
   () => !!game.value && game.value.vanillaStatus !== "unsupportedLoader",
@@ -242,6 +246,65 @@ function openInstall(
     install.value = { packageRef, preferred, libraryId };
 }
 
+const protocolWake = ref(false);
+const readingProtocol = ref(false);
+function receiveProtocolRequest() {
+  protocolWake.value = true;
+}
+
+watch(
+  [
+    protocolWake,
+    readingProtocol,
+    pendingProtocol,
+    busy,
+    launchBusy,
+    install,
+    openDialogs,
+  ],
+  async () => {
+    if (
+      disposed ||
+      readingProtocol.value ||
+      busy.value ||
+      launchBusy.value ||
+      install.value ||
+      openDialogs.value
+    )
+      return;
+    if (pendingProtocol.value) {
+      openInstall(pendingProtocol.value);
+      pendingProtocol.value = null;
+      return;
+    }
+    if (!protocolWake.value) return;
+    protocolWake.value = false;
+    readingProtocol.value = true;
+    try {
+      const request = await takeProtocolRequest();
+      if (request && !disposed) {
+        pendingProtocol.value = request;
+        protocolWake.value = true;
+      }
+    } catch (error) {
+      if (!disposed) {
+        report("无法打开网页模组链接。" + catalogErrorMessage(error), true);
+        // A rejected link is consumed. Keep draining the remaining links.
+        if (
+          typeof error === "object" &&
+          error &&
+          "code" in error &&
+          /^(CATALOG_|PROTOCOL_)/.test(String(error.code))
+        )
+          protocolWake.value = true;
+      }
+    } finally {
+      readingProtocol.value = false;
+    }
+  },
+  { flush: "post" },
+);
+
 function confirmInstall(plan: InstallPlan) {
   const current = install.value;
   if (!current || plan.installed || busy.value) return;
@@ -261,6 +324,15 @@ function confirmInstall(plan: InstallPlan) {
 
 onMounted(() => {
   void detect();
+  void listen("thunderstore-link-pending", receiveProtocolRequest)
+    .then((unlisten) => {
+      if (disposed) unlisten();
+      else {
+        protocolUnlisten = unlisten;
+        void receiveProtocolRequest();
+      }
+    })
+    .catch(reportError);
   void listen<string>("share-file-dropped", ({ payload }) => {
     shareDrop.value = payload;
     shareMode.value = "import";
@@ -279,6 +351,7 @@ onMounted(() => {
 onUnmounted(() => {
   disposed = true;
   shareDropUnlisten?.();
+  protocolUnlisten?.();
 });
 </script>
 
@@ -434,6 +507,7 @@ onUnmounted(() => {
         选择游戏目录
       </button>
     </div>
+    <ProtocolSettings class="migration-section" />
     <section
       v-if="legacyCount || legacyError"
       class="migration-section"

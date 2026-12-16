@@ -63,6 +63,7 @@ pub enum AppError {
     CatalogUnavailable,
     CatalogBusy,
     CatalogInvalidResponse,
+    ProtocolQueueFull,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]

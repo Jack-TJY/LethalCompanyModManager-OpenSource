@@ -1,13 +1,24 @@
+<script lang="ts">
+import { ref } from "vue";
+export const openDialogs = ref(0);
+</script>
+
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, useId } from "vue";
+import { onBeforeUnmount, onMounted, useId } from "vue";
 import UiIcon from "./UiIcon.vue";
 
 defineProps<{ title: string }>();
 const emit = defineEmits<{ dismiss: [] }>();
 const dialog = ref<HTMLDialogElement | null>(null);
 const id = useId();
-onMounted(() => dialog.value?.showModal());
-onBeforeUnmount(() => dialog.value?.close());
+onMounted(() => {
+  openDialogs.value++;
+  dialog.value?.showModal();
+});
+onBeforeUnmount(() => {
+  openDialogs.value--;
+  dialog.value?.close();
+});
 </script>
 
 <template>
