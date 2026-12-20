@@ -64,6 +64,8 @@ const messages = {
   PACKAGE_INVALID: "下载包的校验值、清单或目录不符合预期。",
   CANCELLED: "操作已取消。",
   GAME_ALREADY_RUNNING: "《致命公司》正在运行，请先退出游戏。",
+  NAVIGATOR_BRIDGE_UNAVAILABLE:
+    "此版本的管理器没有附带领航员桥接模组，无法自动安装。",
   GAME_UNAVAILABLE: "无法验证 Steam 游戏或进程状态，请重新检测。",
   LAUNCH_FAILED: "Steam 模组版启动请求失败。",
   LAUNCH_TIMED_OUT: "等待 Steam 启动游戏超时，请检查 Steam 状态。",

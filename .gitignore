@@ -3,3 +3,7 @@
 /target/
 /src-tauri/target/
 /src-tauri/gen/
+
+# Navigator Bridge companion plugin build output
+/game-plugin/**/bin/
+/game-plugin/**/obj/

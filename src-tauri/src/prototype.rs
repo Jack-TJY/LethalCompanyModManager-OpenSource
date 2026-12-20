@@ -47,6 +47,22 @@ impl Prototype {
         }
     }
 
+    pub fn profile_runtime(&self, id: Uuid) -> Result<PathBuf, AppError> {
+        self.store.profile_runtime(id)
+    }
+
+    pub fn navigator_bridge_state(
+        &self,
+        id: Uuid,
+        bundled: &[u8],
+    ) -> Result<lcmm_install::BridgeState, AppError> {
+        self.store.navigator_bridge_state(id, bundled)
+    }
+
+    pub fn install_navigator_bridge(&self, id: Uuid, bundled: &[u8]) -> Result<(), AppError> {
+        self.store.install_navigator_bridge(id, bundled)
+    }
+
     pub fn note_share_drop(&self, paths: &[PathBuf]) -> Option<Uuid> {
         let mut archives = paths.iter().filter(|path| is_share_archive(path));
         let path = archives.next()?;

@@ -2022,6 +2022,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lcmm-navigator"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "lcmm-profile"
 version = "0.1.0"
 dependencies = [
@@ -2058,6 +2067,7 @@ dependencies = [
  "lcmm-catalog",
  "lcmm-common",
  "lcmm-install",
+ "lcmm-navigator",
  "lcmm-share",
  "lcmm-steam",
  "serde",
