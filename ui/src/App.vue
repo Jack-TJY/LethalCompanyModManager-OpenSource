@@ -21,6 +21,11 @@ import ShareDialog from "./ShareDialog.vue";
 import SharedLibraryPanel from "./SharedLibraryPanel.vue";
 import UiIcon from "./UiIcon.vue";
 import { catalogErrorMessage, type PackageRef } from "./api/catalog";
+import {
+  installNavigatorBridge,
+  openNavigatorRadar,
+  readNavigatorBridge,
+} from "./api/navigator";
 import { takeProtocolRequest } from "./api/protocol";
 import {
   applyInstall,
@@ -237,6 +242,74 @@ function modded() {
   void run("launch", "启动模组版", () => launchModded(directory, id));
 }
 
+const MISSING_BRIDGE =
+  "缺少游戏内依赖：此配置未安装领航员桥接模组（LCMM.NavigatorBridge.dll），领航员雷达未打开。";
+const bridgePrompt = ref<{ profileId: string; outdated: boolean } | null>(null);
+const bridgeInstalling = ref(false);
+
+async function showRadar(id: string) {
+  await openNavigatorRadar(id);
+  // Drop an earlier "missing companion mod" notice once the radar is open.
+  if (notice.value?.error) notice.value = null;
+}
+
+// The radar needs its companion mod inside the profile; check it before opening the window.
+async function openRadar() {
+  const id = selected.value;
+  if (!id || bridgePrompt.value) return;
+  try {
+    const status = await readNavigatorBridge(id);
+    switch (status) {
+      case "installed":
+        await showRadar(id);
+        break;
+      case "missing":
+      case "outdated":
+        bridgePrompt.value = { profileId: id, outdated: status === "outdated" };
+        break;
+      case "profile_incomplete":
+        report(
+          "此配置还没有安装 BepInEx，无法添加领航员桥接模组。请先在此配置中安装任意模组。",
+          true,
+        );
+        break;
+      case "unavailable":
+        report(MISSING_BRIDGE + " 当前管理器版本没有附带该模组。", true);
+        break;
+    }
+  } catch (error) {
+    reportError(error);
+  }
+}
+
+async function acceptBridge() {
+  const prompt = bridgePrompt.value;
+  if (!prompt || bridgeInstalling.value) return;
+  bridgeInstalling.value = true;
+  try {
+    await installNavigatorBridge(prompt.profileId);
+    bridgePrompt.value = null;
+    await showRadar(prompt.profileId);
+  } catch (error) {
+    bridgePrompt.value = null;
+    reportError(error);
+  } finally {
+    bridgeInstalling.value = false;
+  }
+}
+
+function declineBridge() {
+  const prompt = bridgePrompt.value;
+  if (!prompt || bridgeInstalling.value) return;
+  bridgePrompt.value = null;
+  if (!prompt.outdated) {
+    report(MISSING_BRIDGE, true);
+    return;
+  }
+  // An older bridge is still there; open the radar with it.
+  showRadar(prompt.profileId).catch((error) => reportError(error));
+}
+
 function openInstall(
   packageRef: PackageRef,
   preferred?: string,
@@ -416,6 +489,7 @@ onUnmounted(() => {
             @export-profile="openShareDialog('export')"
             @vanilla="vanilla"
             @modded="modded"
+            @radar="openRadar"
             @browse="navigate('catalog')"
           />
         </div>
@@ -475,6 +549,44 @@ onUnmounted(() => {
     </footer>
   </div>
 
+  <AppDialog
+    v-if="bridgePrompt"
+    :title="
+      bridgePrompt.outdated ? '更新领航员桥接模组？' : '添加领航员桥接模组？'
+    "
+    @dismiss="declineBridge"
+  >
+    <p v-if="bridgePrompt.outdated">
+      此配置中的领航员桥接模组与当前管理器不是同一版本。更新后，领航员雷达能正确连接游戏。
+    </p>
+    <p v-else>
+      领航员雷达需要在游戏中运行配套模组
+      LCMM.NavigatorBridge.dll，由它把飞船雷达画面发送给管理器。是否把它添加到当前配置？
+    </p>
+    <p class="muted">
+      模组放在配置的 BepInEx/plugins/LCMM-NavigatorBridge
+      文件夹中，下次用模组版启动时生效。游戏运行期间无法添加。
+    </p>
+    <div class="dialog-actions">
+      <button type="button" :disabled="bridgeInstalling" @click="declineBridge">
+        {{ bridgePrompt.outdated ? "暂不更新" : "不添加" }}
+      </button>
+      <button
+        type="button"
+        class="primary"
+        :disabled="bridgeInstalling"
+        @click="acceptBridge"
+      >
+        {{
+          bridgeInstalling
+            ? "正在添加…"
+            : bridgePrompt.outdated
+              ? "更新并打开雷达"
+              : "添加并打开雷达"
+        }}
+      </button>
+    </div>
+  </AppDialog>
   <AppDialog v-if="settings" title="游戏设置" @dismiss="settings = false">
     <dl class="game-details">
       <dt>Steam 状态</dt>

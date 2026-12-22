@@ -64,6 +64,7 @@ pub enum AppError {
     CatalogBusy,
     CatalogInvalidResponse,
     ProtocolQueueFull,
+    NavigatorBridgeUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]

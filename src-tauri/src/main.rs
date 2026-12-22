@@ -5,6 +5,7 @@ use std::{process::ExitCode, sync::Arc};
 use tauri::{DragDropEvent, Emitter, Manager, WebviewWindowBuilder, WindowEvent};
 
 mod catalog;
+mod navigator;
 mod portable;
 mod protocol;
 mod prototype;
@@ -66,6 +67,7 @@ fn main() -> ExitCode {
                 data.join("cache/catalog"),
             )));
             app.manage(portable::SettingsFile::new(&data));
+            app.manage(navigator::Radar::new(data.join("webview-radar")));
             app.manage(prototype::Prototype::new(data));
             let config = &app.config().app.windows[0];
             let window = WebviewWindowBuilder::from_config(app, config)?
@@ -123,6 +125,11 @@ fn main() -> ExitCode {
             protocol::protocol_take,
             protocol::protocol_status,
             protocol::protocol_set_enabled,
+            navigator::navigator_bridge_status,
+            navigator::navigator_bridge_install,
+            navigator::navigator_open,
+            navigator::navigator_connect,
+            navigator::navigator_disconnect,
             catalog::catalog_categories,
             catalog::catalog_search,
             catalog::catalog_detail,

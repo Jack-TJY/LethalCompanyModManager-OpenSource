@@ -29,6 +29,7 @@ const emit = defineEmits<{
   localImport: [];
   importProfile: [];
   exportProfile: [];
+  radar: [];
 }>();
 const {
   profiles,
@@ -162,6 +163,14 @@ async function refreshLog() {
           @click="emit('vanilla')"
         >
           启动原版
+        </button>
+        <button
+          type="button"
+          :disabled="!profile"
+          title="在独立窗口中查看飞船雷达，可放到第二台显示器"
+          @click="emit('radar')"
+        >
+          <UiIcon name="radar" /> 领航员雷达
         </button>
       </div>
     </section>

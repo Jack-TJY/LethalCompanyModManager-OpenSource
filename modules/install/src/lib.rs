@@ -5,6 +5,7 @@ mod local_signatures;
 mod manage;
 mod migration;
 mod mod_config;
+mod navigator_bridge;
 mod packages;
 mod profile_delete;
 mod resolve;
@@ -33,6 +34,7 @@ pub use mod_config::ModSetting;
 pub use mod_config::form::{
     FieldEdit, FieldKey, FormFile, FormTarget, ModForm, ModTarget, PresetDiff, SettingAvailability,
 };
+pub use navigator_bridge::{BRIDGE_DIRECTORY, BRIDGE_FILE, BridgeState};
 pub use packages::{InstallPlan, PREVIEW_REVISION};
 pub use resolve::{PlanError, ResolvedPlan};
 pub use sharing::{SharedExport, SharedImportPlan};
@@ -258,6 +260,12 @@ impl Store {
         self.clean_staging()?;
         let _ = self.trim_shared_library();
         deployment::recover(self, false)
+    }
+
+    /// The profile's BepInEx root, where the Navigator Radar finds its bridge (M2-09).
+    pub fn profile_runtime(&self, id: Uuid) -> Result<PathBuf, AppError> {
+        self.profile_file(id)?;
+        Ok(self.runtime(id))
     }
 
     pub fn log(&self, id: Uuid) -> Result<ProfileLog, AppError> {
