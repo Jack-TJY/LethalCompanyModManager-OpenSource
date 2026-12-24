@@ -402,6 +402,42 @@ pub async fn profile_local_import_preview(
     Ok(plan)
 }
 
+fn approved_local(state: &Prototype, revision: Uuid) -> Result<LocalImportPlan, AppError> {
+    state
+        .approved_import
+        .lock()
+        .map_err(|_| AppError::OperationFailed)?
+        .as_ref()
+        .filter(|plan| plan.revision == revision)
+        .cloned()
+        .ok_or(AppError::LocalImportChanged)
+}
+
+#[tauri::command]
+pub async fn profile_repair_preview(
+    state: State<'_, Prototype>,
+    revision: Uuid,
+    profile_id: Uuid,
+) -> Result<Vec<String>, AppError> {
+    let store = state.store.clone();
+    let local = approved_local(&state, revision)?;
+    blocking(move || store.preview_profile_repair(profile_id, &local)).await
+}
+
+#[tauri::command]
+pub fn profile_repair_apply(
+    app: AppHandle,
+    state: State<'_, Prototype>,
+    revision: Uuid,
+    profile_id: Uuid,
+    files: Vec<String>,
+) -> Result<Uuid, AppError> {
+    let local = approved_local(&state, revision)?;
+    state.start(app, move |store, task| {
+        store.repair_profile(profile_id, &local, &files, task)
+    })
+}
+
 #[tauri::command]
 pub fn profile_local_import_apply(
     app: AppHandle,
@@ -411,14 +447,7 @@ pub fn profile_local_import_apply(
     profile_id: Uuid,
     name: String,
 ) -> Result<Uuid, AppError> {
-    let plan = state
-        .approved_import
-        .lock()
-        .map_err(|_| AppError::OperationFailed)?
-        .as_ref()
-        .filter(|plan| plan.revision == revision)
-        .cloned()
-        .ok_or(AppError::LocalImportChanged)?;
+    let plan = approved_local(&state, revision)?;
     state.start(app, move |store, task| {
         store.apply_local_import(&plan, &items, profile_id, &name, task)
     })
@@ -480,6 +509,7 @@ pub async fn profile_share_export_save(
     state: State<'_, Prototype>,
     profile_id: Uuid,
     settings: Vec<String>,
+    songs: Option<Vec<String>>,
 ) -> Result<bool, AppError> {
     let store = state.store.clone();
     blocking(move || {
@@ -498,7 +528,13 @@ pub async fn profile_share_export_save(
             .blocking_save_file()
             .map(|file| file.into_path().map_err(|_| AppError::DataUnavailable))
             .transpose()?;
-        save_share_archive(&store, profile_id, &settings, path)
+        save_share_archive(
+            &store,
+            profile_id,
+            &settings,
+            songs.as_deref().unwrap_or_default(),
+            path,
+        )
     })
     .await
 }
@@ -507,6 +543,7 @@ fn save_share_archive(
     store: &Store,
     profile_id: Uuid,
     settings: &[String],
+    songs: &[String],
     path: Option<PathBuf>,
 ) -> Result<bool, AppError> {
     let Some(mut path) = path else {
@@ -520,7 +557,7 @@ fn save_share_archive(
         name.push(".lcmm");
         path.set_file_name(name);
     }
-    store.export_shared_archive(profile_id, settings, &path)?;
+    store.export_shared_archive_with_songs(profile_id, settings, songs, &path)?;
     Ok(true)
 }
 
@@ -531,6 +568,7 @@ pub async fn profile_share_import_preview(
     state: State<'_, Prototype>,
     catalog: State<'_, Arc<Catalog>>,
     dropped: Option<Uuid>,
+    directory: Option<PathBuf>,
 ) -> Result<Option<SharedImportPlan>, PlanError> {
     let store = state.store.clone();
     let catalog = catalog.inner().clone();
@@ -557,7 +595,9 @@ pub async fn profile_share_import_preview(
                 file.into_path().map_err(|_| AppError::DataUnavailable)?
             }
         };
-        store.preview_shared_file(&path, &catalog).map(Some)
+        store
+            .preview_shared_file_for_game(&path, &catalog, directory.as_deref())
+            .map(Some)
     })
     .await?;
     let mut approval = state
@@ -577,8 +617,9 @@ pub fn profile_share_import_apply(
     revision: Uuid,
     profile_id: Uuid,
     name: String,
+    include_local: Option<bool>,
 ) -> Result<Uuid, AppError> {
-    let plan = state
+    let mut plan = state
         .approved_shared
         .lock()
         .map_err(|_| AppError::OperationFailed)?
@@ -587,6 +628,9 @@ pub fn profile_share_import_apply(
         .filter(|plan| plan.revision == revision)
         .cloned()
         .ok_or(AppError::InstallPlanChanged)?;
+    if !include_local.unwrap_or(false) {
+        plan.omit_local_files();
+    }
     state.start(app, move |store, task| {
         store.import_shared(&plan, profile_id, &name, task)
     })
@@ -766,7 +810,10 @@ mod tests {
         let profile = store.create_profile("联机配置").unwrap();
         let catalog = Catalog::new(data.path().join("cache/catalog"));
 
-        assert_eq!(save_share_archive(&store, profile.id, &[], None), Ok(false));
+        assert_eq!(
+            save_share_archive(&store, profile.id, &[], &[], None),
+            Ok(false)
+        );
         assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 0);
 
         for (chosen, expected) in [
@@ -774,7 +821,10 @@ mod tests {
             ("自定义 分享.LCMM", "自定义 分享.LCMM"),
         ] {
             let path = Some(output.path().join(chosen));
-            assert_eq!(save_share_archive(&store, profile.id, &[], path), Ok(true));
+            assert_eq!(
+                save_share_archive(&store, profile.id, &[], &[], path),
+                Ok(true)
+            );
             let saved = output.path().join(expected);
             assert!(saved.is_file());
             assert!(store.preview_shared_file(&saved, &catalog).is_ok());

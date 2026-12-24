@@ -668,6 +668,15 @@ fn destination(package: &Version, name: &str, prototype: bool) -> Option<String>
     } else {
         name
     };
+    // The boombox reads from a fixed path outside the plugin directory.
+    let music = BOOMBOX_MUSIC.trim_start_matches("BepInEx/");
+    if inner
+        .get(..music.len())
+        .is_some_and(|dir| dir.eq_ignore_ascii_case(music))
+        && audio_file(inner)
+    {
+        return Some(format!("{BOOMBOX_MUSIC}{}", &inner[music.len()..]));
+    }
     let section = inner.split_once('/').filter(|(prefix, _)| {
         matches!(
             prefix.to_ascii_lowercase().as_str(),
@@ -693,6 +702,13 @@ fn destination(package: &Version, name: &str, prototype: bool) -> Option<String>
         "BepInEx/{group}/{}-{}/{relative}",
         package.namespace, package.name
     ))
+}
+
+pub(super) const BOOMBOX_MUSIC: &str = "BepInEx/Custom Songs/Boombox Music/";
+
+pub(super) fn audio_file(file: &str) -> bool {
+    file.rsplit_once('.')
+        .is_some_and(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(), "mp3" | "ogg" | "wav"))
 }
 
 pub(super) fn valid_name(name: &str) -> bool {
@@ -894,6 +910,8 @@ mod tests {
             manifest,
             &[
                 "plain.dll",
+                r"BepInEx\Custom Songs\Boombox Music\曲目.MP3",
+                "custom songs/boombox music/sample.ogg",
                 r"BepInEx\plugins/resources\data",
                 "config/sample.cfg",
                 "patchers/example.dll",
@@ -912,6 +930,8 @@ mod tests {
         assert_eq!(
             names,
             [
+                "BepInEx/Custom Songs/Boombox Music/sample.ogg",
+                "BepInEx/Custom Songs/Boombox Music/曲目.MP3",
                 "BepInEx/config/sample.cfg",
                 "BepInEx/patchers/Fixture-Sample/example.dll",
                 "BepInEx/plugins/Fixture-Sample/plain.dll",

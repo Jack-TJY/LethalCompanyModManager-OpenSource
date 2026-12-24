@@ -118,6 +118,7 @@ export interface LocalImportPlan {
   revision: string;
   unsupportedLoader: boolean;
   issues: string[];
+  leftOut: string[];
   items: {
     path: string;
     name: string;
@@ -153,6 +154,10 @@ export interface ShareImportPlan {
   downloadBytes: number;
   bundled: string[];
   dependencyWarnings: string[];
+  extras: string[];
+  hasTranslator: boolean;
+  hasBoombox: boolean;
+  localFiles: string[];
 }
 
 export interface UpdateOptions {
@@ -208,17 +213,47 @@ export const previewShareExport = (profileId: string) =>
     settings: string[];
     bundled: string[];
     dependencyWarnings: string[];
+    extras: string[];
+    preselected: string[];
+    songs: string[];
+    hasTranslator: boolean;
+    hasBoombox: boolean;
+    leftOut: string[];
   }>("profile_share_export_preview", { profileId });
-export const saveShare = (profileId: string, settings: string[]) =>
-  invoke<boolean>("profile_share_export_save", { profileId, settings });
-export const openShare = (dropped?: string) =>
-  invoke<ShareImportPlan | null>("profile_share_import_preview", { dropped });
-export const applyShare = (revision: string, profileId: string, name: string) =>
-  invoke<string>("profile_share_import_apply", { revision, profileId, name });
+export const saveShare = (
+  profileId: string,
+  settings: string[],
+  songs: string[],
+) =>
+  invoke<boolean>("profile_share_export_save", { profileId, settings, songs });
+export const openShare = (dropped?: string, directory?: string) =>
+  invoke<ShareImportPlan | null>("profile_share_import_preview", {
+    dropped,
+    directory,
+  });
+export const applyShare = (
+  revision: string,
+  profileId: string,
+  name: string,
+  includeLocal: boolean,
+) =>
+  invoke<string>("profile_share_import_apply", {
+    revision,
+    profileId,
+    name,
+    includeLocal,
+  });
 export const deleteProfile = (profileId: string) =>
   invoke<string>("profile_delete", { profileId });
 export const scanLocalMods = (directory: string) =>
   invoke<LocalImportPlan>("profile_local_import_preview", { directory });
+export const previewRepair = (profileId: string, revision: string) =>
+  invoke<string[]>("profile_repair_preview", { profileId, revision });
+export const applyRepair = (
+  profileId: string,
+  revision: string,
+  files: string[],
+) => invoke<string>("profile_repair_apply", { profileId, revision, files });
 export const importLocalMods = (
   revision: string,
   items: string[],

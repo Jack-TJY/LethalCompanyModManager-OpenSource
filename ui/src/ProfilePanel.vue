@@ -6,6 +6,8 @@ import ModConfigDialog from "./ModConfigDialog.vue";
 import UiIcon from "./UiIcon.vue";
 import {
   applyProfileChange,
+  applyRepair,
+  previewRepair,
   copyProfile,
   deleteProfile,
   readProfileLog,
@@ -21,6 +23,7 @@ const props = defineProps<{
   launchBusy: boolean;
   canScanLocal: boolean;
   localModsFound: boolean;
+  localRevision?: string;
 }>();
 const emit = defineEmits<{
   vanilla: [];
@@ -53,6 +56,38 @@ const logOpen = ref(false);
 const logLoading = ref(false);
 const deleting = ref<{ id: string; name: string } | null>(null);
 const editingSettings = ref<{ id: string; name: string } | null>(null);
+const repair = ref<{ id: string; revision: string; files: string[] } | null>(
+  null,
+);
+
+watch(
+  [profile, () => props.localRevision, busy],
+  async ([current, revision, pending], _, onCleanup) => {
+    repair.value = null;
+    if (!current?.installed || !revision || pending) return;
+    let active = true;
+    onCleanup(() => {
+      active = false;
+    });
+    try {
+      const files = await previewRepair(current.id, revision);
+      if (active && files.length)
+        repair.value = { id: current.id, revision, files };
+    } catch (error) {
+      if (active) reportError(error);
+    }
+  },
+  { immediate: true },
+);
+
+function confirmRepair() {
+  const plan = repair.value;
+  if (!plan || plan.id !== selected.value || busy.value || props.launchBusy)
+    return;
+  void run("change", "补齐模组文件", () =>
+    applyRepair(plan.id, plan.revision, plan.files),
+  );
+}
 
 watch(selected, () => {
   log.value = null;
@@ -243,6 +278,25 @@ async function refreshLog() {
           </button>
         </div>
       </header>
+      <details v-if="repair" class="repair">
+        <summary>
+          汉化与自定义音响 · 可从本机补齐 {{ repair.files.length }} 个文件
+        </summary>
+        <p>
+          从 Steam
+          游戏目录复制以下文件到当前配置。保留已有文件和设置，同名歌曲不会覆盖。
+        </p>
+        <ul>
+          <li v-for="file in repair.files" :key="file">{{ file }}</li>
+        </ul>
+        <button
+          type="button"
+          :disabled="busy || launchBusy"
+          @click="confirmRepair"
+        >
+          补齐缺失文件
+        </button>
+      </details>
       <form v-if="mode" class="profile-editor" @submit.prevent="saveProfile">
         <input
           ref="field"
@@ -337,6 +391,17 @@ async function refreshLog() {
 </template>
 
 <style scoped>
+.repair {
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+.repair summary {
+  cursor: pointer;
+}
+.repair ul {
+  max-height: 24vh;
+  overflow: auto;
+}
 .launch-card,
 .profile-card,
 .empty-management,
