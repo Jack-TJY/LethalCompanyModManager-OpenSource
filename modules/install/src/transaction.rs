@@ -335,6 +335,24 @@ pub(super) fn edit(
     finish(runtime, &candidate, existing, revision, task)
 }
 
+/// Keep the existing lock byte-for-byte. These are optional user files.
+pub(super) fn supplement(
+    root: &Path,
+    runtime: &Path,
+    source: &crate::LocalImportPlan,
+    files: &[String],
+    task: &TaskCtx,
+) -> Result<(), AppError> {
+    let stage = staging(root, task)?;
+    let candidate = stage.path().join("runtime");
+    copy_runtime(runtime, &candidate, task, &BTreeSet::new(), false)?;
+    source.copy_missing(files, &candidate, task)?;
+    state(&candidate)?;
+    crate::deployment::ensure_stopped()?;
+    task.begin_commit(Stage::Publishing)?;
+    publish(runtime, &candidate, true)
+}
+
 fn staging(root: &Path, task: &TaskCtx) -> Result<tempfile::TempDir, AppError> {
     task.check_cancelled()?;
     tempfile::Builder::new()

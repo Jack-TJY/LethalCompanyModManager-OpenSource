@@ -112,6 +112,8 @@ fn main() -> ExitCode {
             prototype::profile_mod_preset_preview,
             prototype::profile_local_import_preview,
             prototype::profile_local_import_apply,
+            prototype::profile_repair_preview,
+            prototype::profile_repair_apply,
             prototype::profile_share_export_preview,
             prototype::profile_share_export_save,
             prototype::profile_share_import_preview,

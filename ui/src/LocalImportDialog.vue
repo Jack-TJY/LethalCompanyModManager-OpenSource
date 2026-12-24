@@ -15,11 +15,18 @@ const emit = defineEmits<{
 }>();
 const name = ref("手装模组");
 const selection = ref<string[]>([]);
-const isConfig = (path: string) => path.startsWith("BepInEx/config/");
-const hasMods = (items: string[]) => items.some((path) => !isConfig(path));
+const isMod = (path: string) =>
+  path.startsWith("BepInEx/plugins/") || path.startsWith("BepInEx/patchers/");
+const hasMods = (items: string[]) => items.some(isMod);
+const companionLabel = (path: string) => {
+  if (path.startsWith("BepInEx/core/"))
+    return "模组依赖库 · 取消勾选可能导致模组失效";
+  if (path.startsWith("BepInEx/Custom Songs/")) return "自定义歌曲";
+  return "";
+};
 const items = computed(() =>
   [...(props.plan?.items ?? [])].sort(
-    (a, b) => Number(isConfig(a.path)) - Number(isConfig(b.path)),
+    (a, b) => Number(isMod(b.path)) - Number(isMod(a.path)),
   ),
 );
 const defaultSelection = () =>
@@ -53,6 +60,14 @@ watch(
           <li v-for="path in plan.issues" :key="path">{{ path }}</li>
         </ul>
       </details>
+      <details v-if="plan.leftOut.length" open>
+        <summary>
+          {{ plan.leftOut.length }} 项不会导入，仍保留在游戏目录
+        </summary>
+        <ul>
+          <li v-for="path in plan.leftOut" :key="path">{{ path }}</li>
+        </ul>
+      </details>
       <div v-if="items.length" class="selection-actions">
         <span class="muted">已选 {{ selection.length }} 项</span>
         <button type="button" @click="selection = defaultSelection()">
@@ -76,8 +91,11 @@ watch(
           <div v-else-if="item.declared" class="muted">
             本地模组 · 声明版本 {{ item.declared.versionNumber }} 待核实
           </div>
-          <div v-else-if="!isConfig(item.path)" class="muted">
+          <div v-else-if="isMod(item.path)" class="muted">
             本地模组 · 版本未知
+          </div>
+          <div v-else-if="companionLabel(item.path)" class="muted">
+            {{ companionLabel(item.path) }}
           </div>
           <div v-if="item.unresolvedDependencies.length" class="error">
             未确认所需前置 {{ item.unresolvedDependencies.join("、") }}

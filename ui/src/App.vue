@@ -121,14 +121,18 @@ function openShareDialog(mode: "export" | "import") {
   shareMode.value = mode;
 }
 
-function importSharedProfile(revision: string, name: string) {
+function importSharedProfile(
+  revision: string,
+  name: string,
+  includeLocal: boolean,
+) {
   if (busy.value || launchBusy.value) return;
   const destination = crypto.randomUUID();
   shareMode.value = null;
   void run(
     "shareImport",
     "导入配置清单",
-    () => applyShare(revision, destination, name),
+    () => applyShare(revision, destination, name, includeLocal),
     {
       destination,
       retry: () => openShareDialog("import"),
@@ -479,6 +483,7 @@ onUnmounted(() => {
             :game-ready="gameReady"
             :launch-busy="launchBusy"
             :can-scan-local="!!game"
+            :local-revision="localScan?.revision"
             :local-mods-found="
               !!localScan?.items.some(
                 (item) => !item.path.startsWith('BepInEx/config/'),
@@ -665,6 +670,7 @@ onUnmounted(() => {
     :key="shareDrop ?? shareMode"
     :mode="shareMode"
     :dropped="shareDrop"
+    :directory="game?.directory"
     :profile="profile"
     :busy="busy || launchBusy"
     @dismiss="shareMode = null"

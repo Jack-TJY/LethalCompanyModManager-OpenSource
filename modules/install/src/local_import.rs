@@ -14,10 +14,37 @@ use crate::{
     transaction::InstalledPackage,
 };
 
-const IMPORT_DIRS: [&str; 3] = ["plugins", "patchers", "config"];
+const RECORDED_DIRS: [&str; 3] = ["plugins", "patchers", "config"];
+// Copied into the new profile without an entry in its lock. A profile is
+// incomplete once a recorded file is missing, and players add and delete songs.
+const UNRECORDED_DIRS: [&str; 2] = ["core", "Custom Songs"];
+pub(super) const CORE: &str = "BepInEx/core/";
+// `BepInEx/core` as shipped in the pinned BepInExPack. The new profile gets its
+// own verified copies, so anything else found there was added by a mod.
+const LOADER_CORE: [&str; 18] = [
+    "0Harmony.dll",
+    "0Harmony.xml",
+    "0Harmony20.dll",
+    "BepInEx.Harmony.dll",
+    "BepInEx.Harmony.xml",
+    "BepInEx.Preloader.dll",
+    "BepInEx.Preloader.xml",
+    "BepInEx.dll",
+    "BepInEx.xml",
+    "HarmonyXInterop.dll",
+    "Mono.Cecil.Mdb.dll",
+    "Mono.Cecil.Pdb.dll",
+    "Mono.Cecil.Rocks.dll",
+    "Mono.Cecil.dll",
+    "MonoMod.RuntimeDetour.dll",
+    "MonoMod.RuntimeDetour.xml",
+    "MonoMod.Utils.dll",
+    "MonoMod.Utils.xml",
+];
 const MAX_ENTRIES: usize = 8192;
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
+pub(super) mod support;
 #[cfg(test)]
 mod tests;
 
@@ -55,11 +82,63 @@ pub struct LocalImportPlan {
     pub revision: Uuid,
     items: Vec<ImportItem>,
     issues: BTreeSet<String>,
-    unsupported_loader: bool,
+    left_out: BTreeSet<String>,
+    pub(super) unsupported_loader: bool,
     #[serde(skip)]
     directory: PathBuf,
     #[serde(skip)]
-    fingerprints: BTreeMap<String, String>,
+    pub(super) fingerprints: BTreeMap<String, String>,
+}
+
+impl LocalImportPlan {
+    /// Supply only previewed files missing from a staged share. Never replace a
+    /// package default, a bundled file, or a setting chosen by the sender.
+    pub(super) fn copy_missing(
+        &self,
+        files: &[String],
+        runtime: &Path,
+        task: &TaskCtx,
+    ) -> Result<(), AppError> {
+        lcmm_steam::detect(Some(&self.directory)).map_err(|_| AppError::GameUnavailable)?;
+        self.copy_missing_files(files, runtime, task)
+    }
+
+    fn copy_missing_files(
+        &self,
+        files: &[String],
+        runtime: &Path,
+        task: &TaskCtx,
+    ) -> Result<(), AppError> {
+        for (i, file) in files.iter().enumerate() {
+            task.check_cancelled()?;
+            task.progress(Stage::Copying, i as u64, Some(files.len() as u64), true);
+            if !runtime.join(file).is_file() {
+                self.copy_checked(file, runtime, false, task)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn copy_checked(
+        &self,
+        file: &str,
+        runtime: &Path,
+        preserve: bool,
+        task: &TaskCtx,
+    ) -> Result<(), AppError> {
+        let expected = self
+            .fingerprints
+            .get(file)
+            .ok_or(AppError::LocalImportChanged)?;
+        let source = checked_file(&self.directory, file)?;
+        let target = runtime.join(file);
+        fs::create_dir_all(target.parent().ok_or(DATA_ERROR)?).map_err(|_| DATA_ERROR)?;
+        transaction::copy_file(&source, &target, preserve, task)?;
+        if fingerprint(&target)? != *expected {
+            return Err(AppError::LocalImportChanged);
+        }
+        Ok(())
+    }
 }
 
 impl Store {
@@ -109,9 +188,7 @@ impl Store {
             .collect();
         if items.is_empty()
             || items.len() != selected.len()
-            || items
-                .iter()
-                .all(|item| item.path.starts_with("BepInEx/config/"))
+            || !items.iter().any(|item| holds_mod(&item.path))
         {
             return Err(AppError::LocalImportUnsafe);
         }
@@ -133,32 +210,8 @@ impl Store {
         };
         let (sha256, files) =
             packages::stage_package(&packages::client()?, &loader, &cache, &runtime, task)?;
-        let mut local = Vec::new();
         task.progress(Stage::Copying, 0, None, true);
-        for selected in items {
-            let mut item = selected.item.clone();
-            // A user config may replace a loader default. Keep its original
-            // ownership in the loader receipt so each path has one owner.
-            for file in &item.files {
-                let source = checked_file(&fresh.directory, file)?;
-                let target = runtime.join(file);
-                fs::create_dir_all(target.parent().ok_or(DATA_ERROR)?).map_err(|_| DATA_ERROR)?;
-                transaction::copy_file(
-                    &source,
-                    &target,
-                    file.starts_with("BepInEx/config/"),
-                    task,
-                )?;
-                if fingerprint(&target)? != fresh.fingerprints[file] {
-                    return Err(AppError::LocalImportChanged);
-                }
-            }
-            item.files
-                .retain(|file| !files.iter().any(|owned| owned.eq_ignore_ascii_case(file)));
-            if !item.files.is_empty() {
-                local.push(item);
-            }
-        }
+        let local = copy_items(&fresh, &items, &files, &runtime, task)?;
         transaction::write_lock(
             &runtime,
             vec![InstalledPackage {
@@ -178,17 +231,72 @@ impl Store {
     }
 }
 
+/// Copy the selected items and return the ones the profile lock should record.
+fn copy_items(
+    plan: &LocalImportPlan,
+    items: &[&ImportItem],
+    loader_files: &[String],
+    runtime: &Path,
+    task: &TaskCtx,
+) -> Result<Vec<LocalMod>, AppError> {
+    let from_loader = |file: &str| {
+        loader_files
+            .iter()
+            .any(|owned| owned.eq_ignore_ascii_case(file))
+    };
+    let mut recorded = Vec::new();
+    for selected in items {
+        let mut item = selected.item.clone();
+        for file in &item.files {
+            // The verified loader always keeps its own core files.
+            if file.starts_with(CORE) && from_loader(file) {
+                continue;
+            }
+            plan.copy_checked(file, runtime, file.starts_with("BepInEx/config/"), task)?;
+        }
+        // A user config may replace a loader default. Keep its original
+        // ownership in the loader receipt so each path has one owner.
+        item.files
+            .retain(|file| valid_import_file(file) && !from_loader(file));
+        if !item.files.is_empty() {
+            recorded.push(item);
+        }
+    }
+    Ok(recorded)
+}
+
+fn holds_mod(path: &str) -> bool {
+    path.starts_with("BepInEx/plugins/") || path.starts_with("BepInEx/patchers/")
+}
+
+/// Whether a profile lock may record this path as a local file.
 pub(super) fn valid_import_file(file: &str) -> bool {
-    packages::valid_name(file)
-        && IMPORT_DIRS.iter().any(|dir| {
-            file.strip_prefix("BepInEx/")
-                .and_then(|path| path.strip_prefix(dir))
-                .is_some_and(|path| path.starts_with('/'))
-        })
+    packages::valid_name(file) && inside(file, &RECORDED_DIRS)
+}
+
+/// Whether this is a file in `BepInEx/core` that the loader does not ship.
+pub(super) fn added_library(file: &str) -> bool {
+    file.strip_prefix(CORE).is_some_and(|name| {
+        !LOADER_CORE
+            .iter()
+            .any(|owned| owned.eq_ignore_ascii_case(name))
+    })
+}
+
+fn copyable(file: &str) -> bool {
+    valid_import_file(file) || (packages::valid_name(file) && inside(file, &UNRECORDED_DIRS))
+}
+
+fn inside(file: &str, directories: &[&str]) -> bool {
+    directories.iter().any(|dir| {
+        file.strip_prefix("BepInEx/")
+            .and_then(|path| path.strip_prefix(dir))
+            .is_some_and(|path| path.starts_with('/'))
+    })
 }
 
 pub(super) fn checked_file(root: &Path, relative: &str) -> Result<PathBuf, AppError> {
-    if !valid_import_file(relative) {
+    if !copyable(relative) {
         return Err(AppError::LocalImportUnsafe);
     }
     let mut path = root.to_owned();
@@ -209,11 +317,12 @@ pub(super) fn checked_file(root: &Path, relative: &str) -> Result<PathBuf, AppEr
     Ok(path)
 }
 
-fn scan(root: &Path, unsupported_loader: bool) -> Result<LocalImportPlan, AppError> {
+pub(super) fn scan(root: &Path, unsupported_loader: bool) -> Result<LocalImportPlan, AppError> {
     let mut plan = LocalImportPlan {
         revision: Uuid::new_v4(),
         items: Vec::new(),
         issues: BTreeSet::new(),
+        left_out: BTreeSet::new(),
         unsupported_loader,
         directory: root.to_owned(),
         fingerprints: BTreeMap::new(),
@@ -227,8 +336,10 @@ fn scan(root: &Path, unsupported_loader: bool) -> Result<LocalImportPlan, AppErr
             return Ok(plan);
         }
     }
+    plan.left_out = left_out(&bep)?;
     let mut budget = (0, 0);
-    for category in IMPORT_DIRS {
+    // Songs come last, so a large collection cannot use up the budget for mods.
+    for category in RECORDED_DIRS.into_iter().chain(UNRECORDED_DIRS) {
         let relative = format!("BepInEx/{category}");
         let directory = root.join(&relative);
         match fs::symlink_metadata(&directory) {
@@ -243,6 +354,9 @@ fn scan(root: &Path, unsupported_loader: bool) -> Result<LocalImportPlan, AppErr
         for entry in fs::read_dir(&directory).map_err(|_| DATA_ERROR)? {
             let entry = entry.map_err(|_| DATA_ERROR)?;
             let path = format!("{relative}/{}", entry.file_name().to_string_lossy());
+            if path.starts_with(CORE) && !added_library(&path) {
+                continue;
+            }
             if !names.insert(path.to_lowercase()) {
                 return Err(AppError::PackageFileConflict);
             }
@@ -319,13 +433,34 @@ fn scan(root: &Path, unsupported_loader: bool) -> Result<LocalImportPlan, AppErr
     Ok(plan)
 }
 
+/// Entries directly under `BepInEx` that the import does not cover, apart from
+/// what the loader and this manager write there while the game runs.
+pub(super) fn left_out(bep: &Path) -> Result<BTreeSet<String>, AppError> {
+    let mut names = BTreeSet::new();
+    for entry in fs::read_dir(bep).map_err(|_| DATA_ERROR)? {
+        let name = entry.map_err(|_| DATA_ERROR)?.file_name();
+        let name = name.to_string_lossy();
+        let covered = RECORDED_DIRS
+            .iter()
+            .chain(&UNRECORDED_DIRS)
+            .chain(&["cache", "lcmm"])
+            .any(|known| known.eq_ignore_ascii_case(&name));
+        if !covered && !name.to_ascii_lowercase().starts_with("logoutput.") {
+            names.insert(format!("BepInEx/{name}"));
+        }
+    }
+    Ok(names)
+}
+
 fn duplicate_binaries<'a>(
     items: impl Iterator<Item = &'a ImportItem>,
     fingerprints: &BTreeMap<String, String>,
 ) -> BTreeSet<&'a str> {
     let mut owners = BTreeMap::new();
     let mut conflicts = BTreeSet::new();
-    for item in items {
+    // BepInEx only searches core for dependencies, so a DLL there cannot load
+    // a second plugin.
+    for item in items.filter(|item| !item.path.starts_with(CORE)) {
         for file in &item.item.files {
             let filename = file
                 .rsplit('/')
@@ -351,7 +486,7 @@ fn collect(
     budget: &mut (usize, u64),
 ) -> Result<bool, AppError> {
     budget.0 += 1;
-    if budget.0 > MAX_ENTRIES || relative.len() > 512 || !valid_import_file(relative) {
+    if budget.0 > MAX_ENTRIES || relative.len() > 512 || !copyable(relative) {
         return Ok(false);
     }
     let path = root.join(relative);

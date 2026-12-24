@@ -23,6 +23,13 @@ pub struct SharedExport {
     settings: Vec<String>,
     bundled: Vec<String>,
     dependency_warnings: Vec<String>,
+    extras: Vec<String>,
+    /// Settings to select by default, because the extras need them.
+    preselected: Vec<String>,
+    songs: Vec<String>,
+    has_translator: bool,
+    has_boombox: bool,
+    left_out: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -34,6 +41,12 @@ pub struct SharedImportPlan {
     download_bytes: u64,
     bundled: Vec<String>,
     dependency_warnings: Vec<String>,
+    extras: Vec<String>,
+    has_translator: bool,
+    has_boombox: bool,
+    local_files: Vec<String>,
+    #[serde(skip)]
+    local_source: Option<LocalImportPlan>,
     #[serde(skip)]
     packages: Vec<PlanPackage>,
     #[serde(skip)]
@@ -44,12 +57,34 @@ impl Store {
     pub fn preview_shared_export(&self, id: Uuid) -> Result<SharedExport, AppError> {
         let _lock = self.lock()?;
         let runtime = self.shared_runtime(id)?;
-        let (manifest, index) = bundle::contents(&runtime)?;
+        let state = read_state(&runtime)?;
+        let mut left_out = Vec::new();
+        let songs = bundle::song_choices(&runtime, &state, &mut left_out)?;
+        let (manifest, index) = bundle::describe(&runtime, state)?;
+        if manifest.loader.is_some() {
+            left_out.extend(bundle::left_out(&runtime)?);
+            left_out.sort();
+        }
         let dependency_warnings = dependency_warnings(&manifest, &index.recognized);
+        let settings: Vec<_> = settings(&runtime)?.into_keys().collect();
         Ok(SharedExport {
-            manifest,
-            settings: settings(&runtime)?.into_keys().collect(),
+            preselected: index
+                .translation_settings()
+                .filter_map(|name| {
+                    settings
+                        .iter()
+                        .find(|item| item.eq_ignore_ascii_case(name))
+                        .cloned()
+                })
+                .collect(),
+            songs,
+            has_translator: index.has_translator(),
+            has_boombox: index.has_boombox(),
+            left_out,
             bundled: index.names(),
+            extras: index.extras,
+            manifest,
+            settings,
             dependency_warnings,
         })
     }
@@ -167,6 +202,9 @@ impl Store {
                 Some(bundle) => bundle.extract(&runtime, task)?,
                 None => Vec::new(),
             };
+            if let Some(source) = &plan.local_source {
+                source.copy_missing(&plan.local_files, &runtime, task)?;
+            }
             transaction::write_lock(&runtime, installed, local_mods, plan.revision)?;
         }
         deployment::ensure_stopped()?;
@@ -419,10 +457,19 @@ fn prepare_bundle(
         .ok_or(AppError::ShareTooLarge)?;
     Ok(SharedImportPlan {
         revision: Uuid::new_v4(),
+        has_translator: bundle
+            .as_ref()
+            .is_some_and(|item| item.index.has_translator()),
+        has_boombox: bundle.as_ref().is_some_and(|item| item.index.has_boombox()),
+        local_files: Vec::new(),
+        local_source: None,
         suggested_name: bundle.as_ref().and_then(|item| item.profile_name.clone()),
         bundled: bundle
             .as_ref()
             .map_or_else(Vec::new, |item| item.index.names()),
+        extras: bundle
+            .as_ref()
+            .map_or_else(Vec::new, |item| item.index.extras.clone()),
         dependency_warnings: dependency_warnings(&manifest, recognized),
         manifest,
         download_bytes,
